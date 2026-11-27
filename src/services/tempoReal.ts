@@ -139,6 +139,8 @@ function atendeAoPedido(atual: Pedido, desejado: Pedido) {
 
 function endereco(pedido: Pedido, porta: number | null) {
   const busca = new URLSearchParams({ scope: 'multi' });
+  // Só para o log do servidor: por que esta aba está indo pelo IIS
+  if (!porta) busca.set('direta', Date.now() < diretaFalhouAte ? 'falhou' : 'desligada');
   pedido.eventos.forEach((id) => busca.append('evento', id));
   // Servidor ainda sem a conexão única (atualizado depois do site): ele ignora o resto e trata como a conexão antiga
   // daquele evento, então os eventos do jogo continuam chegando. O servidor novo ignora este campo.
