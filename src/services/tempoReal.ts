@@ -12,6 +12,9 @@ import { createAuthenticatedWebSocket, getWebSocketServerUrl } from './websocket
 //   Quando uma parte sai, a conexão continua como está (receber um pouco a mais não atrapalha ninguém).
 // - Sem nenhuma parte assinando, a conexão fecha depois de alguns segundos (troca de página não derruba e religa).
 // - Se cair, reconecta sozinha com espera crescente (1 s, 2 s, 4 s... até 30 s).
+// - No servidor local, conecta DIRETO no backend (porta própria, utils/tempoRealDireto.js), sem ocupar o IIS. Se a porta
+//   direta não responder (bloqueada, certificado não confiável neste aparelho), volta sozinha para o caminho pelo IIS e
+//   só tenta a direta de novo depois de alguns minutos.
 
 export type EstadoTempoReal = 'offline' | 'connecting' | 'connected' | 'reconnecting';
 
@@ -58,7 +61,43 @@ let fecharVazio: ReturnType<typeof setTimeout> | null = null;
 const TIPOS_DE_BOAS_VINDAS = new Set(['TEMPO_REAL_CONECTADO', 'DADOS_CONECTADO', 'EVENT_SELECTED']);
 const boasVindas = new Map<string, MensagemTempoReal>();
 
+// Porta direta: quanto esperar o servidor aceitar antes de desistir dela, e quanto tempo usar o IIS depois de uma falha
+const ESPERAR_ACEITE_DIRETO_MS = 5000;
+const VOLTAR_A_TENTAR_DIRETO_MS = 5 * 60_000;
+let portaConhecida: { valor: number | null; ate: number } | null = null;
+let diretaFalhouAte = 0;
+let caminho: 'direto' | 'iis' | null = null;
+// Cada abertura/fechamento ganha um número: uma abertura que ficou esperando a porta e foi superada desiste
+let geracao = 0;
+let abrindo = false;
+
 const normalizar = (valor: unknown) => String(valor ?? '').trim().toLowerCase();
+
+// O servidor tem porta direta? Só no servidor local (site e API no mesmo endereço, em https); na nuvem é sempre null.
+async function portaDireta(): Promise<number | null> {
+  if (typeof window === 'undefined' || window.location.protocol !== 'https:' || !String(API_URL).startsWith('/')) return null;
+  if (portaConhecida && Date.now() < portaConhecida.ate) return portaConhecida.valor;
+  let valor: number | null = null;
+  try {
+    const resposta = await fetch(`${API_URL}/tempo-real`, { cache: 'no-store' });
+    if (resposta.ok) {
+      const dados = await resposta.json();
+      valor = Number.isInteger(dados?.porta) && dados.porta > 0 ? dados.porta : null;
+    }
+  } catch {
+    valor = null;   // servidor antigo ou fora do ar: usa o IIS
+  }
+  portaConhecida = { valor, ate: Date.now() + VOLTAR_A_TENTAR_DIRETO_MS };
+  return valor;
+}
+
+function anunciarCaminho(novo: 'direto' | 'iis', porta: number | null) {
+  if (caminho === novo) return;
+  caminho = novo;
+  console.info(novo === 'direto'
+    ? `⚡ [tempo real] conectado direto no servidor (porta ${porta}), sem passar pelo IIS`
+    : '[tempo real] conectado pelo IIS');
+}
 
 function mudarEstado(novo: EstadoTempoReal) {
   estado = novo;
@@ -90,7 +129,7 @@ function atendeAoPedido(atual: Pedido, desejado: Pedido) {
   return true;
 }
 
-function endereco(pedido: Pedido) {
+function endereco(pedido: Pedido, porta: number | null) {
   const busca = new URLSearchParams({ scope: 'multi' });
   pedido.eventos.forEach((id) => busca.append('evento', id));
   // Servidor ainda sem a conexão única (atualizado depois do site): ele ignora o resto e trata como a conexão antiga
@@ -99,6 +138,7 @@ function endereco(pedido: Pedido) {
   if (primeiro) busca.set('eventoId', primeiro);
   if (pedido.empresa) busca.set('empresa', '1');
   if (pedido.dados) busca.set('dados', '1');
+  if (porta) return `wss://${window.location.hostname}:${porta}/?${busca.toString()}`;
   return `${getWebSocketServerUrl(API_URL)}?${busca.toString()}`;
 }
 
@@ -116,6 +156,8 @@ function entregar(mensagem: MensagemTempoReal) {
 }
 
 function fechar() {
+  geracao += 1;
+  abrindo = false;
   if (religar) { clearTimeout(religar); religar = null; }
   const atual = socket;
   socket = null;
@@ -123,19 +165,33 @@ function fechar() {
   if (atual && atual.readyState !== WebSocket.CLOSED) atual.close();
 }
 
-function abrir(pedido: Pedido) {
+async function abrir(pedido: Pedido) {
+  const minha = ++geracao;
+  abrindo = true;
+  pedidoAtual = pedido;
+  mudarEstado(tentativas > 0 ? 'reconnecting' : 'connecting');
+  const porta = Date.now() >= diretaFalhouAte ? await portaDireta() : null;
+  if (minha !== geracao) return;   // a conexão foi fechada ou refeita enquanto esperava
+  abrindo = false;
+  const direto = porta !== null;
+
   let ws: WebSocket;
   try {
-    ws = createAuthenticatedWebSocket(endereco(pedido), pedido.chaveToken);
+    ws = createAuthenticatedWebSocket(endereco(pedido, porta), pedido.chaveToken);
   } catch (erro) {
     console.error('❌ Erro ao abrir a conexão em tempo real:', erro);
+    pedidoAtual = null;
+    if (direto) diretaFalhouAte = Date.now() + VOLTAR_A_TENTAR_DIRETO_MS;
     agendarReconexao();
     return;
   }
   socket = ws;
-  pedidoAtual = pedido;
   boasVindas.clear();
-  mudarEstado(tentativas > 0 ? 'reconnecting' : 'connecting');
+  // A porta direta precisa ser aceita pelo servidor em poucos segundos; senão desiste dela e usa o IIS
+  let aceita = false;
+  const desistir = direto
+    ? setTimeout(() => { if (socket === ws && !aceita) ws.close(); }, ESPERAR_ACEITE_DIRETO_MS)
+    : null;
 
   ws.onopen = () => {
     if (socket !== ws) return;
@@ -152,12 +208,18 @@ function abrir(pedido: Pedido) {
     if (!mensagem || typeof mensagem.type !== 'string') return;
     // Só zera a espera de reconexão quando o servidor aceitou a conexão (se ele recusar logo depois de abrir, a espera
     // continua crescendo em vez de tentar de novo a cada segundo)
-    if (mensagem.type === 'TEMPO_REAL_CONECTADO') tentativas = 0;
+    if (mensagem.type === 'TEMPO_REAL_CONECTADO') {
+      tentativas = 0;
+      aceita = true;
+      if (desistir) clearTimeout(desistir);
+      anunciarCaminho(direto ? 'direto' : 'iis', porta);
+    }
     if (TIPOS_DE_BOAS_VINDAS.has(mensagem.type)) boasVindas.set(mensagem.type, mensagem);
     entregar(mensagem);
   };
   ws.onerror = () => { /* o onclose cuida da reconexão */ };
   ws.onclose = () => {
+    if (desistir) clearTimeout(desistir);
     if (socket !== ws) return;
     socket = null;
     pedidoAtual = null;
@@ -166,6 +228,13 @@ function abrir(pedido: Pedido) {
       return;
     }
     mudarEstado('reconnecting');
+    if (direto && !aceita) {
+      // Porta direta bloqueada ou certificado não confiável neste aparelho: vai pelo IIS na hora
+      diretaFalhouAte = Date.now() + VOLTAR_A_TENTAR_DIRETO_MS;
+      console.info('[tempo real] a porta direta não respondeu; usando o IIS');
+      setTimeout(sincronizar, 0);
+      return;
+    }
     agendarReconexao();
   };
 }
@@ -192,7 +261,7 @@ function sincronizar() {
     agendarReconexao();
     return;
   }
-  if (socket && pedidoAtual && atendeAoPedido(pedidoAtual, desejado)) return;
+  if ((socket || abrindo) && pedidoAtual && atendeAoPedido(pedidoAtual, desejado)) return;
   if (religar && !socket) return;   // esperando a vez de reconectar
   // Refaz com a soma do que a conexão já tinha e do que se quer agora (dentro do mesmo login)
   if (pedidoAtual && pedidoAtual.chaveToken === desejado.chaveToken) {
@@ -200,7 +269,7 @@ function sincronizar() {
     desejado.dados = desejado.dados || pedidoAtual.dados;
   }
   fechar();
-  abrir(desejado);
+  void abrir(desejado);
 }
 
 function agendarSincronizacao() {
@@ -242,6 +311,11 @@ export function assinarTempoReal(assinatura: AssinaturaTempoReal): () => void {
 /** Envia uma mensagem pela conexão da aba (se estiver aberta). */
 export function enviarTempoReal(mensagem: MensagemTempoReal) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(mensagem));
+}
+
+/** Por onde a aba está conectada: direto no servidor ou pelo IIS (null = ainda não conectou). */
+export function caminhoTempoReal() {
+  return caminho;
 }
 
 /** Estado atual da conexão da aba. */
