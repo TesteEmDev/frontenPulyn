@@ -1,7 +1,7 @@
 import { lerToken } from '../utils/sessao';
 import { useEffect, useRef } from 'react';
 import { API_URL } from '../services/api';
-import { createAuthenticatedWebSocket, getWebSocketServerUrl } from '../services/websocket';
+import { assinarTempoReal } from '../services/tempoReal';
 
 export interface ControlledEventPayload {
   eventoId: string | null;
@@ -26,9 +26,6 @@ export function useEventControl(
     if (!enabled) return undefined;
 
     let disposed = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let reconnectAttempts = 0;
-    let socket: WebSocket | null = null;
 
     const applyPayload = (payload: ControlledEventPayload | undefined) => {
       if (!payload) return;
@@ -54,48 +51,21 @@ export function useEventControl(
       }
     };
 
-    const getServerUrl = () => getWebSocketServerUrl(API_URL);
-
-    const connect = () => {
-      if (disposed) return;
-      const token = lerToken();
-      if (!token) return;
-
-      const query = new URLSearchParams({ scope: 'company' });
-      socket = createAuthenticatedWebSocket(`${getServerUrl()}?${query.toString()}`, token);
-      socket.onopen = () => {
-        reconnectAttempts = 0;
-      };
-      socket.onmessage = event => {
-        try {
-          const message = JSON.parse(event.data);
-          if (message.type === 'EVENT_SELECTED') applyPayload(message.payload);
-        } catch {
-          // Ignorar mensagens inválidas do canal de controle.
-        }
-      };
-      socket.onerror = (err) => {
-        console.warn('⚠️ Erro no WebSocket de controle:', err);
-        // Não fechar aqui - deixar onclose fazer a reconexão
-      };
-      socket.onclose = () => {
-        if (disposed) return;
-        const delay = Math.min(1000 * 2 ** reconnectAttempts, 30000);
-        reconnectAttempts += 1;
-        reconnectTimer = setTimeout(connect, delay);
-      };
-    };
+    // Avisos de troca de evento pela conexão única da aba (services/tempoReal.ts)
+    const cancelar = assinarTempoReal({
+      empresa: true,
+      aoReceber: (message) => {
+        if (message.type === 'EVENT_SELECTED') applyPayload(message.payload);
+      },
+    });
 
     loadCurrentEvent();
-    connect();
     const poll = pollMs > 0 ? setInterval(loadCurrentEvent, pollMs) : null;
 
     return () => {
       disposed = true;
       if (poll) clearInterval(poll);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      socket?.close();
-      socket = null;
+      cancelar();
     };
   }, [enabled, pollMs]);
 }

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Watch, Check, X, Undo2, Inbox, PackageCheck, Radio, ScanLine, Plus } from 'lucide-react';
-import { api, API_URL } from '../../services/api';
-import { createAuthenticatedWebSocket, getWebSocketServerUrl } from '../../services/websocket';
-import { lerToken } from '../../utils/sessao';
+import { api } from '../../services/api';
+import { assinarTempoReal } from '../../services/tempoReal';
 import { useAutoRefresh } from '../../hooks/useAutoRefresh';
 import { useDeviceNFC } from '../../hooks/useDeviceNFC';
 import DeviceNfcButton from '../../components/ui/DeviceNfcButton';
@@ -50,39 +49,14 @@ function useLeitorDoBuffet(aoLer: (codigo: string) => void) {
   const aoLerRef = useRef(aoLer);
   useEffect(() => { aoLerRef.current = aoLer; });
 
-  useEffect(() => {
-    let encerrado = false;
-    let socket: WebSocket | null = null;
-    let tentativa = 0;
-    let religar: number | undefined;
-
-    const conectar = () => {
-      if (encerrado) return;
-      socket = createAuthenticatedWebSocket(`${getWebSocketServerUrl(API_URL)}?scope=company`, lerToken());
-      socket.onopen = () => { tentativa = 0; setConectado(true); };
-      socket.onmessage = (evento) => {
-        try {
-          const mensagem = JSON.parse(evento.data);
-          const codigo = mensagem?.type === 'RECEPTION_BRACELET_READ' ? mensagem.payload?.braceletCode : null;
-          if (codigo) aoLerRef.current(String(codigo).toUpperCase());
-        } catch {
-          // mensagem que não é para esta tela
-        }
-      };
-      socket.onclose = () => {
-        setConectado(false);
-        if (encerrado) return;
-        tentativa += 1;
-        religar = window.setTimeout(conectar, Math.min(1000 * 2 ** tentativa, 30_000));
-      };
-    };
-    conectar();
-    return () => {
-      encerrado = true;
-      window.clearTimeout(religar);
-      socket?.close();
-    };
-  }, []);
+  // Pela conexão única da aba (services/tempoReal.ts)
+  useEffect(() => assinarTempoReal({
+    aoReceber: (mensagem) => {
+      const codigo = mensagem.type === 'RECEPTION_BRACELET_READ' ? mensagem.payload?.braceletCode : null;
+      if (codigo) aoLerRef.current(String(codigo).toUpperCase());
+    },
+    aoMudarEstado: (estado) => setConectado(estado === 'connected'),
+  }), []);
 
   return conectado;
 }

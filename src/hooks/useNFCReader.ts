@@ -2,7 +2,7 @@
 import { lerToken } from '../utils/sessao';
 import { useEffect, useRef, useState } from 'react';
 import { API_URL } from '../services/api';
-import { createAuthenticatedWebSocket, getWebSocketServerUrl } from '../services/websocket';
+import { assinarTempoReal, type EstadoTempoReal } from '../services/tempoReal';
 
 export function useNFCReader(
   onBraceletDetected: (code: string) => void,
@@ -16,11 +16,8 @@ export function useNFCReader(
 ) {
   const aceitarLeituraRef = useRef(aceitarLeitura);
   useEffect(() => { aceitarLeituraRef.current = aceitarLeitura; }, [aceitarLeitura]);
-  const socketRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onBraceletDetectedRef = useRef(onBraceletDetected);
   const [isConnected, setIsConnected] = useState(false);
-  const reconnectAttemptsRef = useRef(0);
   const pollingEnabledRef = useRef(pollingEnabled);
 
   useEffect(() => {
@@ -67,91 +64,54 @@ export function useNFCReader(
       }
     };
 
-    const connect = () => {
-      if (disposed || !eventoId || socketRef.current?.readyState === WebSocket.OPEN) {
-        return;
+    // Leituras pela conexão única da aba (services/tempoReal.ts)
+    let estadoDaConexao: EstadoTempoReal = 'offline';
+    const tratarMensagem = (msg: any) => {
+      try {
+        const isNfcMessage = msg.type === 'NFC_READING_DETECTED' || msg.type === 'BRACELET_DETECTED';
+        const messageEventId = msg.payload?.eventoId || msg.payload?.eventId;
+        const belongsToSelectedEvent = !messageEventId
+          || String(messageEventId).trim().toLowerCase() === String(eventoId).trim().toLowerCase();
+        const isLegacyReceptionMessage = expectedSource === 'reception'
+          && (msg.type === 'BRACELET_DETECTED'
+            || (msg.type === 'NFC_READING_DETECTED' && !msg.payload?.source));
+        const isExpectedReceptionMessage = !expectedSource
+          || msg.payload?.source === expectedSource
+          || isLegacyReceptionMessage;
+
+        const doLeitorCerto = !aceitarLeituraRef.current || aceitarLeituraRef.current(msg.payload);
+        if (isNfcMessage && belongsToSelectedEvent && isExpectedReceptionMessage && doLeitorCerto) {
+          const code = msg.payload?.braceletCode || msg.payload?.code || msg.payload?.uid;
+          if (code) onBraceletDetectedRef.current(code);
+        }
+      } catch (e) {
+        console.error('❌ Erro ao processar mensagem NFC:', e);
       }
-
-      const serverUrl = getWebSocketServerUrl(API_URL);
-      const token = (expectedSource === 'reception' || expectedSource === 'score-kiosk')
-        ? lerToken()
-        : null;
-      const eventQuery = new URLSearchParams({ eventoId: eventoId });
-      const wsUrl = `${serverUrl}?${eventQuery.toString()}`;
-      const ws = createAuthenticatedWebSocket(wsUrl, token);
-      socketRef.current = ws;
-
-      ws.onopen = () => {
-        if (disposed || socketRef.current !== ws) return;
-
-        setIsConnected(true);
-        reconnectAttemptsRef.current = 0;
-        if (expectedSource !== 'reception' && expectedSource !== 'score-kiosk') {
-          ws.send(JSON.stringify({ type: 'SET_MODE', mode }));
-        }
-      };
-
-      ws.onmessage = (event) => {
-        if (disposed || socketRef.current !== ws) return;
-
-        try {
-          const msg = JSON.parse(event.data);
-
-          const isNfcMessage = msg.type === 'NFC_READING_DETECTED' || msg.type === 'BRACELET_DETECTED';
-          const messageEventId = msg.payload?.eventoId || msg.payload?.eventId;
-          const belongsToSelectedEvent = !messageEventId
-            || String(messageEventId).trim().toLowerCase() === String(eventoId).trim().toLowerCase();
-          const isLegacyReceptionMessage = expectedSource === 'reception'
-            && (msg.type === 'BRACELET_DETECTED'
-              || (msg.type === 'NFC_READING_DETECTED' && !msg.payload?.source));
-          const isExpectedReceptionMessage = !expectedSource
-            || msg.payload?.source === expectedSource
-            || isLegacyReceptionMessage;
-
-          const doLeitorCerto = !aceitarLeituraRef.current || aceitarLeituraRef.current(msg.payload);
-          if (isNfcMessage && belongsToSelectedEvent && isExpectedReceptionMessage && doLeitorCerto) {
-            const code = msg.payload?.braceletCode || msg.payload?.code || msg.payload?.uid;
-            if (code) onBraceletDetectedRef.current(code);
-          }
-        } catch (e) {
-          console.error('❌ Erro ao processar mensagem NFC:', e);
-        }
-      };
-
-      ws.onerror = (error) => {
-        if (disposed || socketRef.current !== ws) return;
-        console.error('❌ Erro WebSocket NFC:', error);
-        setIsConnected(false);
-      };
-
-      ws.onclose = () => {
-        if (disposed || socketRef.current !== ws) return;
-
-        setIsConnected(false);
-        socketRef.current = null;
-
-        const delay = Math.min(1000 * Math.pow(2, reconnectAttemptsRef.current), 30000);
-        reconnectAttemptsRef.current += 1;
-        reconnectTimeoutRef.current = setTimeout(connect, delay);
-      };
     };
+    let cancelarAssinatura: (() => void) | null = null;
 
     let receptionSince = Date.now();
     let receptionPoll: ReturnType<typeof setInterval> | null = null;
     let receptionPollInFlight = false;
 
     if (eventoId) {
-      connect();
+      cancelarAssinatura = assinarTempoReal({
+        eventoId,
+        aoReceber: (msg) => { if (!disposed) tratarMensagem(msg); },
+        aoMudarEstado: (estado) => {
+          estadoDaConexao = estado;
+          if (!disposed) setIsConnected(estado === 'connected');
+        },
+      });
       if (expectedSource === 'reception' || expectedSource === 'score-kiosk') {
         // O WebSocket continua sendo o canal principal. Esta recuperação evita
         // perder uma leitura feita durante reconexão ou antes do handshake.
         const poll = async () => {
-          const socketState = socketRef.current?.readyState;
           if (
             receptionPollInFlight
             || !pollingEnabledRef.current
-            || socketState === WebSocket.OPEN
-            || socketState === WebSocket.CONNECTING
+            || estadoDaConexao === 'connected'
+            || estadoDaConexao === 'connecting'
           ) return;
           receptionPollInFlight = true;
           try {
@@ -170,14 +130,8 @@ export function useNFCReader(
     return () => {
       if (receptionPoll) clearInterval(receptionPoll);
       disposed = true;
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current);
-        reconnectTimeoutRef.current = null;
-      }
-      const socket = socketRef.current;
-      socketRef.current = null;
+      cancelarAssinatura?.();
       setIsConnected(false);
-      if (socket && socket.readyState !== WebSocket.CLOSED) socket.close();
     };
   }, [mode, eventoId, expectedSource, pollingApiBase]);
 

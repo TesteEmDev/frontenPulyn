@@ -3,11 +3,10 @@ import { useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { Watch, Send, Trash2, Undo2, Plus, Radio, Boxes, Hourglass, PackageCheck } from 'lucide-react';
 import {
-  api, API_URL,
+  api,
   type BuffetOpcao, type MovimentoDePulseira, type PulseiraDoBuffet, type PulseiraDoEstoque, type PulseirasPorBuffet, type ResumoDePulseiras,
 } from '../../services/api';
-import { createAuthenticatedWebSocket, getWebSocketServerUrl } from '../../services/websocket';
-import { lerToken } from '../../utils/sessao';
+import { assinarTempoReal } from '../../services/tempoReal';
 import { useAutoRefresh } from '../../hooks/useAutoRefresh';
 import { useDeviceNFC } from '../../hooks/useDeviceNFC';
 import DeviceNfcButton from '../../components/ui/DeviceNfcButton';
@@ -45,39 +44,14 @@ function useLeitorDoMaster(aoLer: (codigo: string) => void) {
   const aoLerRef = useRef(aoLer);
   useEffect(() => { aoLerRef.current = aoLer; });
 
-  useEffect(() => {
-    let encerrado = false;
-    let socket: WebSocket | null = null;
-    let tentativa = 0;
-    let religar: number | undefined;
-
-    const conectar = () => {
-      if (encerrado) return;
-      socket = createAuthenticatedWebSocket(getWebSocketServerUrl(API_URL) ?? '', lerToken());
-      socket.onopen = () => { tentativa = 0; setConectado(true); };
-      socket.onmessage = (evento) => {
-        try {
-          const mensagem = JSON.parse(evento.data);
-          const codigo = mensagem?.type === 'MASTER_BRACELET_READ' ? mensagem.payload?.braceletCode : null;
-          if (codigo) aoLerRef.current(String(codigo));
-        } catch {
-          // mensagem que não é para esta tela
-        }
-      };
-      socket.onclose = () => {
-        setConectado(false);
-        if (encerrado) return;
-        tentativa += 1;
-        religar = window.setTimeout(conectar, Math.min(1000 * 2 ** tentativa, 30_000));
-      };
-    };
-    conectar();
-    return () => {
-      encerrado = true;
-      window.clearTimeout(religar);
-      socket?.close();
-    };
-  }, []);
+  // Pela conexão única da aba (services/tempoReal.ts)
+  useEffect(() => assinarTempoReal({
+    aoReceber: (mensagem) => {
+      const codigo = mensagem.type === 'MASTER_BRACELET_READ' ? mensagem.payload?.braceletCode : null;
+      if (codigo) aoLerRef.current(String(codigo));
+    },
+    aoMudarEstado: (estado) => setConectado(estado === 'connected'),
+  }), []);
 
   return conectado;
 }
