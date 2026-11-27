@@ -75,7 +75,15 @@ const normalizar = (valor: unknown) => String(valor ?? '').trim().toLowerCase();
 
 // O servidor tem porta direta? Só no servidor local (site e API no mesmo endereço, em https); na nuvem é sempre null.
 async function portaDireta(): Promise<number | null> {
-  if (typeof window === 'undefined' || window.location.protocol !== 'https:' || !String(API_URL).startsWith('/')) return null;
+  if (typeof window === 'undefined' || window.location.protocol !== 'https:') return null;
+  // A API é do mesmo endereço da página? (o API_URL vem absoluto: https://192.168.0.50/api)
+  let mesmoEndereco = false;
+  try {
+    mesmoEndereco = new URL(API_URL, window.location.href).origin === window.location.origin;
+  } catch {
+    mesmoEndereco = false;
+  }
+  if (!mesmoEndereco) return null;
   if (portaConhecida && Date.now() < portaConhecida.ate) return portaConhecida.valor;
   let valor: number | null = null;
   try {
