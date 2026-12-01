@@ -64,6 +64,10 @@ const boasVindas = new Map<string, MensagemTempoReal>();
 // Porta direta: quanto esperar o servidor aceitar antes de desistir dela, e quanto tempo usar o IIS depois de uma falha
 const ESPERAR_ACEITE_DIRETO_MS = 5000;
 const VOLTAR_A_TENTAR_DIRETO_MS = 5 * 60_000;
+// Conectada pelo IIS, a aba confere de tempos em tempos se já pode voltar para a porta direta: cada aba no IIS ocupa
+// um dos 10 lugares dele, e com várias abas nele o site inteiro para (foi o que aconteceu num reinício do servidor)
+const CONFERIR_VOLTA_DIRETA_MS = 60_000;
+let trocandoParaDireta = false;
 let portaConhecida: { valor: number | null; ate: number } | null = null;
 let diretaFalhouAte = 0;
 let caminho: 'direto' | 'iis' | null = null;
@@ -85,18 +89,18 @@ async function portaDireta(): Promise<number | null> {
   }
   if (!mesmoEndereco) return null;
   if (portaConhecida && Date.now() < portaConhecida.ate) return portaConhecida.valor;
-  let valor: number | null = null;
   try {
     const resposta = await fetch(`${API_URL}/tempo-real`, { cache: 'no-store' });
-    if (resposta.ok) {
-      const dados = await resposta.json();
-      valor = Number.isInteger(dados?.porta) && dados.porta > 0 ? dados.porta : null;
-    }
+    // Só guarda a resposta de verdade do servidor. Servidor reiniciando (ou antigo, sem esta rota) não vira "não há
+    // porta direta" por minutos: a próxima conexão pergunta de novo
+    if (!resposta.ok) return null;
+    const dados = await resposta.json();
+    const valor = Number.isInteger(dados?.porta) && dados.porta > 0 ? dados.porta : null;
+    portaConhecida = { valor, ate: Date.now() + VOLTAR_A_TENTAR_DIRETO_MS };
+    return valor;
   } catch {
-    valor = null;   // servidor antigo ou fora do ar: usa o IIS
+    return null;   // servidor fora do ar: usa o IIS agora e pergunta de novo na próxima
   }
-  portaConhecida = { valor, ate: Date.now() + VOLTAR_A_TENTAR_DIRETO_MS };
-  return valor;
 }
 
 function anunciarCaminho(novo: 'direto' | 'iis', porta: number | null) {
@@ -202,6 +206,7 @@ async function abrir(pedido: Pedido) {
   const desistir = direto
     ? setTimeout(() => { if (socket === ws && !aceita) ws.close(); }, ESPERAR_ACEITE_DIRETO_MS)
     : null;
+  let conferirVolta: ReturnType<typeof setInterval> | null = null;
 
   ws.onopen = () => {
     if (socket !== ws) return;
@@ -223,6 +228,17 @@ async function abrir(pedido: Pedido) {
       aceita = true;
       if (desistir) clearTimeout(desistir);
       anunciarCaminho(direto ? 'direto' : 'iis', porta);
+      // Pelo IIS: confere de tempos em tempos se a porta direta já está disponível e, se estiver, troca para ela
+      if (!direto && !conferirVolta) {
+        conferirVolta = setInterval(async () => {
+          if (socket !== ws || Date.now() < diretaFalhouAte) return;
+          const portaAgora = await portaDireta();
+          if (!portaAgora || socket !== ws) return;
+          console.info(`⚡ [tempo real] porta direta disponível: saindo do IIS`);
+          trocandoParaDireta = true;
+          ws.close();
+        }, CONFERIR_VOLTA_DIRETA_MS);
+      }
     }
     if (TIPOS_DE_BOAS_VINDAS.has(mensagem.type)) boasVindas.set(mensagem.type, mensagem);
     entregar(mensagem);
@@ -230,14 +246,22 @@ async function abrir(pedido: Pedido) {
   ws.onerror = () => { /* o onclose cuida da reconexão */ };
   ws.onclose = () => {
     if (desistir) clearTimeout(desistir);
+    if (conferirVolta) clearInterval(conferirVolta);
     if (socket !== ws) return;
     socket = null;
     pedidoAtual = null;
     if (assinaturas.size === 0) {
+      trocandoParaDireta = false;
       mudarEstado('offline');
       return;
     }
     mudarEstado('reconnecting');
+    if (trocandoParaDireta) {
+      // Saiu do IIS de propósito: reconecta na hora (pela porta direta), sem a espera de uma queda
+      trocandoParaDireta = false;
+      setTimeout(sincronizar, 0);
+      return;
+    }
     if (direto && !aceita) {
       // Porta direta bloqueada ou certificado não confiável neste aparelho: vai pelo IIS na hora
       diretaFalhouAte = Date.now() + VOLTAR_A_TENTAR_DIRETO_MS;
