@@ -68,6 +68,25 @@ const VOLTAR_A_TENTAR_DIRETO_MS = 5 * 60_000;
 // um dos 10 lugares dele, e com várias abas nele o site inteiro para (foi o que aconteceu num reinício do servidor)
 const CONFERIR_VOLTA_DIRETA_MS = 60_000;
 let trocandoParaDireta = false;
+// Última porta que o servidor informou: num reinício a pergunta falha, mas a porta continua a mesma
+let ultimaPortaInformada: number | null = null;
+// Falhas seguidas da porta direta com o servidor no ar (porta bloqueada ou certificado não confiável neste aparelho)
+let falhasDiretasSeguidas = 0;
+const FALHAS_PARA_USAR_O_IIS = 2;
+const PRAZO_PERGUNTA_MS = 4000;
+
+// Pergunta ao servidor (pela API, que passa pelo IIS) com prazo: com o IIS lotado a pergunta não pode ficar presa
+async function perguntarTempoReal(): Promise<Response | null> {
+  const controle = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const prazo = controle ? setTimeout(() => controle.abort(), PRAZO_PERGUNTA_MS) : null;
+  try {
+    return await fetch(`${API_URL}/tempo-real`, { cache: 'no-store', signal: controle?.signal });
+  } catch {
+    return null;
+  } finally {
+    if (prazo) clearTimeout(prazo);
+  }
+}
 let portaConhecida: { valor: number | null; ate: number } | null = null;
 let diretaFalhouAte = 0;
 let caminho: 'direto' | 'iis' | null = null;
@@ -89,17 +108,18 @@ async function portaDireta(): Promise<number | null> {
   }
   if (!mesmoEndereco) return null;
   if (portaConhecida && Date.now() < portaConhecida.ate) return portaConhecida.valor;
+  const resposta = await perguntarTempoReal();
+  // Sem resposta de verdade (servidor reiniciando, IIS lotado, servidor antigo): não guarda nada e usa a última porta
+  // que o servidor informou, se houver. Assim um reinício não manda todas as abas para o IIS
+  if (!resposta?.ok) return ultimaPortaInformada;
   try {
-    const resposta = await fetch(`${API_URL}/tempo-real`, { cache: 'no-store' });
-    // Só guarda a resposta de verdade do servidor. Servidor reiniciando (ou antigo, sem esta rota) não vira "não há
-    // porta direta" por minutos: a próxima conexão pergunta de novo
-    if (!resposta.ok) return null;
     const dados = await resposta.json();
     const valor = Number.isInteger(dados?.porta) && dados.porta > 0 ? dados.porta : null;
     portaConhecida = { valor, ate: Date.now() + VOLTAR_A_TENTAR_DIRETO_MS };
+    ultimaPortaInformada = valor;
     return valor;
   } catch {
-    return null;   // servidor fora do ar: usa o IIS agora e pergunta de novo na próxima
+    return ultimaPortaInformada;
   }
 }
 
@@ -226,6 +246,7 @@ async function abrir(pedido: Pedido) {
     if (mensagem.type === 'TEMPO_REAL_CONECTADO') {
       tentativas = 0;
       aceita = true;
+      if (direto) falhasDiretasSeguidas = 0;
       if (desistir) clearTimeout(desistir);
       anunciarCaminho(direto ? 'direto' : 'iis', porta);
       // Pelo IIS: confere de tempos em tempos se a porta direta já está disponível e, se estiver, troca para ela
@@ -263,14 +284,30 @@ async function abrir(pedido: Pedido) {
       return;
     }
     if (direto && !aceita) {
-      // Porta direta bloqueada ou certificado não confiável neste aparelho: vai pelo IIS na hora
-      diretaFalhouAte = Date.now() + VOLTAR_A_TENTAR_DIRETO_MS;
-      console.info('[tempo real] a porta direta não respondeu; usando o IIS');
-      setTimeout(sincronizar, 0);
+      void depoisDaFalhaDireta();
       return;
     }
     agendarReconexao();
   };
+}
+
+// A porta direta não aceitou. Servidor fora do ar (reiniciando): espera e tenta a direta de novo, sem ir para o IIS
+// (com várias abas, o IIS lotaria e o site inteiro pararia). Servidor no ar e a direta falhou de novo: é este aparelho
+// (porta bloqueada, certificado não confiável) e aí, sim, usa o IIS por alguns minutos.
+async function depoisDaFalhaDireta() {
+  const resposta = await perguntarTempoReal();
+  if (assinaturas.size === 0 || socket) return;
+  if (resposta?.ok) {
+    falhasDiretasSeguidas += 1;
+    if (falhasDiretasSeguidas >= FALHAS_PARA_USAR_O_IIS) {
+      falhasDiretasSeguidas = 0;
+      diretaFalhouAte = Date.now() + VOLTAR_A_TENTAR_DIRETO_MS;
+      console.info('[tempo real] a porta direta não responde neste aparelho; usando o IIS');
+      setTimeout(sincronizar, 0);
+      return;
+    }
+  }
+  agendarReconexao();
 }
 
 function agendarReconexao() {
