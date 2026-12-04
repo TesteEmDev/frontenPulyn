@@ -47,12 +47,15 @@ export default function VinculoPulseiras() {
     if (!termo) return pulseiras;
     return pulseiras.filter((p) => (termoHex && p.codigo.includes(termoHex))
       || (p.crianca || '').toLowerCase().includes(termo)
-      || (termoHex && (p.epc || '').includes(termoHex)));
+      || (termoHex && (p.epc || '').includes(termoHex))
+      || (termoHex && (p.epcExtra || '').includes(termoHex)));
   }, [busca, pulseiras]);
 
   const vinculadas = pulseiras.filter((p) => p.epc).length;
   const epcValido = hexDe(epcSelecionado).length > 0 && hexDe(epcSelecionado).length <= 24;
-  const donoDoEpc = epcValido ? pulseiras.find((p) => p.epc && p.epc.replace(/^0+/, '') === hexDe(epcSelecionado).replace(/^0+/, '')) : undefined;
+  const semZeros = (valor: string | null) => hexDe(valor || '').replace(/^0+/, '');
+  const donoDoEpc = epcValido ? pulseiras.find((p) => (p.epc && semZeros(p.epc) === semZeros(epcSelecionado))) : undefined;
+  const extraDe = epcValido ? pulseiras.find((p) => (p.epcExtra && semZeros(p.epcExtra) === semZeros(epcSelecionado))) : undefined;
 
   const salvar = async (codigo: string, epc: string | null, mensagem: string) => {
     setSalvando(true);
@@ -121,8 +124,10 @@ export default function VinculoPulseiras() {
                       <p className="truncate text-xs text-gray-500">{t.antenas.join(', ')} · {t.rssiMax.toFixed(1)} dBm · {haQuanto(t.ultimaVez)}</p>
                     </div>
                     {t.pulseira
-                      ? <Badge variant="success">{t.pulseira.nome || t.pulseira.codigo}</Badge>
-                      : <Badge variant="warning">Sem vínculo</Badge>}
+                      ? <Badge variant="success">{t.pulseira.nome || t.pulseira.codigo}{t.pulseira.extra ? ' · tag extra' : ''}</Badge>
+                      : t.substituida
+                        ? <Badge variant="muted">{t.substituida.nome || t.substituida.codigo} · não usada</Badge>
+                        : <Badge variant="warning">Sem vínculo</Badge>}
                   </button>
                 ))}
               </div>
@@ -138,6 +143,7 @@ export default function VinculoPulseiras() {
             </label>
             {epcSelecionado && !epcValido && <p className="mt-1 text-xs text-red-300">Use até 24 caracteres hexadecimais (0-9, A-F).</p>}
             {donoDoEpc && <p className="mt-1 text-xs text-yellow-300">Este EPC já é da pulseira {donoDoEpc.codigo}. Desvincule lá antes de usar em outra.</p>}
+            {extraDe && <p className="mt-1 text-xs text-yellow-300">Este EPC é a tag extra da pulseira {extraDe.codigo} (a recepção retira na tela de participantes).</p>}
           </div>
 
           {/* 2. Pulseira */}
@@ -151,7 +157,7 @@ export default function VinculoPulseiras() {
                 onChange={(e) => setBusca(e.target.value)}
                 onKeyDown={(e) => {
                   // Leitor NFC que digita o código + Enter: vincula direto se o código bater com uma pulseira só.
-                  if (e.key !== 'Enter' || filtradas.length !== 1 || !epcValido || donoDoEpc) return;
+                  if (e.key !== 'Enter' || filtradas.length !== 1 || !epcValido || donoDoEpc || extraDe) return;
                   e.preventDefault();
                   vincular(filtradas[0]);
                 }}
@@ -164,7 +170,15 @@ export default function VinculoPulseiras() {
                 <div key={p.codigo} className="flex items-center gap-3 rounded-lg bg-surface/50 p-2.5 text-sm">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-mono text-xs text-white">{p.codigo}{p.crianca ? <span className="ml-2 font-sans text-gray-400">{p.crianca}</span> : null}</p>
-                    <p className="truncate font-mono text-xs text-gray-500">{p.epc ? `EPC ${p.epc}` : 'sem EPC'}</p>
+                    <p className={`truncate font-mono text-xs ${p.emUso === 'extra' ? 'text-gray-600 line-through' : 'text-gray-500'}`}
+                      title={p.emUso === 'extra' ? 'Não usada: a tag extra vale no mapa de calor' : undefined}>
+                      {p.epc ? `EPC ${p.epc}` : 'sem EPC'}
+                    </p>
+                    {p.epcExtra && (
+                      <p className="truncate font-mono text-xs text-primary-300" title="Vinculada pela recepção: é ela que vale no mapa de calor">
+                        Tag extra {p.epcExtra} · em uso
+                      </p>
+                    )}
                   </div>
                   {p.epc && (
                     <Button size="sm" variant="ghost" disabled={salvando} aria-label={`Desvincular EPC da pulseira ${p.codigo}`}
@@ -172,7 +186,7 @@ export default function VinculoPulseiras() {
                       <Unlink size={14} />
                     </Button>
                   )}
-                  <Button size="sm" variant="secondary" disabled={salvando || !epcValido || Boolean(donoDoEpc)} onClick={() => vincular(p)}>
+                  <Button size="sm" variant="secondary" disabled={salvando || !epcValido || Boolean(donoDoEpc) || Boolean(extraDe)} onClick={() => vincular(p)}>
                     <Link2 size={14} className="mr-1" />Vincular
                   </Button>
                 </div>

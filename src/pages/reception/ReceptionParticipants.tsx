@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
-import { QrCode, Edit, RotateCw, Unlink } from 'lucide-react';
+import { QrCode, Edit, RotateCw, Unlink, Radio } from 'lucide-react';
 import { usePulynStore } from '../../store/mockData';
 import { useNFCReader } from '../../hooks/useNFCReader';
 import { ehLeituraDoBalcao } from '../../utils/recepcao';
@@ -18,6 +18,7 @@ import QRCodeModal from '../../components/ui/QRCodeModal';
 import StatusDot from '../../components/ui/StatusDot';
 import { avisar } from '../../components/ui/dialogo';
 import ListaCadastros, { type ModoLista } from './ListaCadastros';
+import TagExtraPulseira from '../../components/uhf/TagExtraPulseira';
 
 type FilterTab = 'all' | 'with-bracelet' | 'without-bracelet' | 'by-team';
 
@@ -132,10 +133,23 @@ export default function ReceptionParticipants() {
     loadEvents();
   }, [eventoAtualId, setEventoAtual]);
 
+  // Tag UHF extra (mapa de calor): quais pulseiras têm e se o buffet tem leitor UHF (sem leitor, a opção nem aparece)
+  const [tagExtraDe, setTagExtraDe] = useState<{ codigo: string; nome: string } | null>(null);
+  const [comTagExtra, setComTagExtra] = useState<Set<string>>(new Set());
+  const [temLeitoresUhf, setTemLeitoresUhf] = useState(false);
+  const carregarTagsExtra = useCallback(async () => {
+    try {
+      const r = await api.getUhfTagsExtra();
+      setTemLeitoresUhf(r.temLeitores);
+      setComTagExtra(new Set(r.pulseiras.map((p) => p.codigo.toUpperCase())));
+    } catch { /* sem UHF ou sem acesso: a tela segue sem a tag extra */ }
+  }, []);
+
   // Atualização automática: o contador faz o efeito abaixo recarregar a lista sem o "carregando" (sem piscar)
   const [tickAuto, setTickAuto] = useState(0);
   const cargaDoEvento = useRef<string | null>(null);
-  useAutoRefresh(() => setTickAuto((n) => n + 1), { topicos: ['criancas', 'pulseiras', 'times', 'leituras'], intervaloMs: 8_000, pausado: modalOpen || qrCodeModalOpen || saving });
+  useAutoRefresh(() => setTickAuto((n) => n + 1), { topicos: ['criancas', 'pulseiras', 'times', 'leituras'], intervaloMs: 8_000, pausado: modalOpen || qrCodeModalOpen || saving || Boolean(tagExtraDe) });
+  useEffect(() => { carregarTagsExtra(); }, [carregarTagsExtra, tickAuto]);
 
   // Carregar crianças e times quando evento muda
   useEffect(() => {
@@ -617,7 +631,12 @@ export default function ReceptionParticipants() {
                           </td>
                           <td className="px-4 py-3">
                             {child.codigoPulseira ? (
-                              <Badge variant="success">{child.codigoPulseira}</Badge>
+                              <div className="flex flex-col items-start gap-0.5">
+                                <Badge variant="success">{child.codigoPulseira}</Badge>
+                                {comTagExtra.has(child.codigoPulseira.toUpperCase()) && (
+                                  <span className="text-[10px] text-primary-300" title="A tag extra é a que vale no mapa de calor">+ tag extra (em uso)</span>
+                                )}
+                              </div>
                             ) : child.ultimaPulseira ? (
                               <div className="flex flex-col items-start gap-0.5" title="Pulseira liberada: era a última que esta criança usou">
                                 <Badge variant="muted">{child.ultimaPulseira}</Badge>
@@ -658,6 +677,18 @@ export default function ReceptionParticipants() {
                               >
                                 <RotateCw className="w-4 h-4" />
                               </button>
+                              {/* Tag UHF extra (só com leitor UHF no buffet) */}
+                              {child.codigoPulseira && temLeitoresUhf && (
+                                <button
+                                  className={`p-1.5 rounded-lg transition-colors duration-200 hover:bg-dark-surface ${
+                                    comTagExtra.has(child.codigoPulseira.toUpperCase()) ? 'text-primary-300 hover:text-primary' : 'text-gray-400 hover:text-primary'
+                                  }`}
+                                  title={comTagExtra.has(child.codigoPulseira.toUpperCase()) ? 'Tag extra (em uso)' : 'Vincular tag extra'}
+                                  onClick={() => setTagExtraDe({ codigo: child.codigoPulseira!, nome: getChildName(child.criancaId) })}
+                                >
+                                  <Radio className="w-4 h-4" />
+                                </button>
+                              )}
                               {/* Unlink bracelet */}
                               {child.codigoPulseira && (
                                 <button
@@ -822,6 +853,16 @@ export default function ReceptionParticipants() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Modal da tag UHF extra: separação entre a tag da pulseira e a tag extra */}
+      <Modal
+        isOpen={Boolean(tagExtraDe)}
+        onClose={() => setTagExtraDe(null)}
+        title={tagExtraDe ? `Tag extra · pulseira ${tagExtraDe.codigo} (${tagExtraDe.nome})` : ''}
+        size="lg"
+      >
+        {tagExtraDe && <TagExtraPulseira codigo={tagExtraDe.codigo} onAlterado={carregarTagsExtra} />}
       </Modal>
 
       {/* Modal para QR Code */}
