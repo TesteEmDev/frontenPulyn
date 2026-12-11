@@ -341,9 +341,21 @@ export interface UhfMapa {
 
 export interface UhfTagVista {
   tag: string; epc: string; ultimaVez: string; rssiMax: number; n: number; antenas: string[];
-  pulseira: { codigo: string; nome: string | null } | null;
+  // extra = esta tag é a tag extra da pulseira
+  pulseira: { codigo: string; nome: string | null; extra?: boolean } | null;
+  // tag da própria pulseira que está usando a tag extra: é dela, mas não vale no mapa
+  substituida?: { codigo: string; nome: string | null } | null;
 }
-export interface UhfPulseira { codigo: string; epc: string | null; status: string; crianca: string | null }
+export interface UhfPulseira {
+  codigo: string; epc: string | null; epcExtra: string | null; emUso: 'extra' | 'pulseira'; status: string; crianca: string | null;
+}
+// Situação das duas tags de uma pulseira (a da própria pulseira e a extra): qual vale no mapa e quando foi lida.
+export interface UhfTagsDaPulseira {
+  codigo: string; crianca: string | null; temLeitores: boolean; epcEmUso: string | null;
+  pulseira: { epc: string | null; vinculado: boolean; emUso: boolean; vistaEm: string | null };
+  extra: { epc: string; emUso: boolean; vistaEm: string | null } | null;
+}
+export interface UhfTagsExtra { temLeitores: boolean; pulseiras: { codigo: string; epcExtra: string }[] }
 
 async function uhfRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const res = await fetch(`${API_URL}/uhf${path}`, {
@@ -1417,6 +1429,12 @@ export const api = {
   getUhfPulseiras() { return uhfRequest<UhfPulseira[]>('/pulseiras'); },
   vincularUhfEpc(codigo: string, epc: string | null) {
     return uhfRequest<{ codigo: string; epc: string | null }>(`/pulseiras/${encodeURIComponent(codigo)}/epc`, 'PUT', { epc });
+  },
+  // Tag extra (recepção): epc null retira (volta a valer a tag da pulseira).
+  getUhfTagsExtra() { return uhfRequest<UhfTagsExtra>('/tags-extra'); },
+  getUhfTagsDaPulseira(codigo: string) { return uhfRequest<UhfTagsDaPulseira>(`/pulseiras/${encodeURIComponent(codigo)}/tags`); },
+  vincularUhfTagExtra(codigo: string, epc: string | null) {
+    return uhfRequest<UhfTagsDaPulseira>(`/pulseiras/${encodeURIComponent(codigo)}/epc-extra`, 'PUT', { epc });
   },
 
   async saveFloorPlan(data: { dataUrl: string; nome: string; type: string }) {
