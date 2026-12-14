@@ -7,8 +7,18 @@ import {
   Send,
   Pencil,
   Trash2,
+  Download,
+  Upload,
+  Radar,
 } from 'lucide-react';
-import { api, type BuffetOpcao, type CheckpointMaster } from '../../services/api';
+import {
+  api,
+  type BuffetOpcao,
+  type CheckpointMaster,
+  type LinhaImportacaoCheckpoint,
+  type ResultadoImportacaoCheckpoints,
+} from '../../services/api';
+import { downloadCsv, parseCsv, toCsv } from '../../utils/csv';
 import { useAutoRefresh } from '../../hooks/useAutoRefresh';
 import { digitarEpc, epcCompleto, macCompleto, mascaraEpc, mascaraMac } from '../../utils/mascaras';
 import Sidebar from '../../components/layout/Sidebar';
@@ -57,13 +67,43 @@ const estaOnline = (cp: CheckpointMaster) =>
 
 interface Formulario {
   macAddress: string;
+  ip: string;
   epc: string;
   nome: string;
   tipo: string;
   proposito: string;
 }
 
-const FORM_VAZIO: Formulario = { macAddress: '', epc: '', nome: '', tipo: 'NFC', proposito: 'game' };
+const FORM_VAZIO: Formulario = { macAddress: '', ip: '', epc: '', nome: '', tipo: 'NFC', proposito: 'game' };
+
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const ipValido = (ip: string) => {
+  const m = IPV4.exec(ip.trim());
+  return Boolean(m) && m!.slice(1).every((p) => Number(p) <= 255);
+};
+
+// Colunas da planilha de importação/exportação. Na importação os cabeçalhos são reconhecidos sem acento, maiúsculas
+// ou espaços; as colunas que não estão aqui (ID, Número, Situação...) são só informativas e ficam de fora.
+const CABECALHOS_IMPORTACAO: Record<string, keyof LinhaImportacaoCheckpoint> = {
+  mac: 'macAddress', macaddress: 'macAddress',
+  ip: 'ip', enderecoip: 'ip', ipaddress: 'ip',
+  nome: 'nome', name: 'nome',
+  tipo: 'tipo', type: 'tipo',
+  finalidade: 'proposito', proposito: 'proposito',
+  epc: 'epc',
+};
+const chaveDoCabecalho = (texto: string) =>
+  texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// Excel salva "CSV" em Windows-1252 (acentos quebram se lido como UTF-8). Tenta UTF-8 e, se não for válido, usa 1252.
+async function lerTextoDoArquivo(arquivo: File): Promise<string> {
+  const bytes = await arquivo.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
 
 // Buffet a que o checkpoint pertence (só os transferidos têm um).
 const buffetIdDe = (cp: CheckpointMaster) => (cp.statusTransferencia === 'aceito' ? cp.empresaId : null);
@@ -88,6 +128,12 @@ export default function MasterCheckpoints() {
   const [editando, setEditando] = useState<CheckpointMaster | null>(null);
   const [form, setForm] = useState<Formulario>(FORM_VAZIO);
 
+  // Importação de planilha
+  const [importAberto, setImportAberto] = useState(false);
+  const [arquivoImport, setArquivoImport] = useState('');
+  const [linhasImport, setLinhasImport] = useState<LinhaImportacaoCheckpoint[]>([]);
+  const [resultadoImport, setResultadoImport] = useState<ResultadoImportacaoCheckpoints | null>(null);
+
   // Transferência
   // Um ou vários checkpoints indo para o mesmo buffet
   const [transferindo, setTransferindo] = useState<CheckpointMaster[] | null>(null);
@@ -109,7 +155,7 @@ export default function MasterCheckpoints() {
 
   useEffect(() => { void carregar(); }, [carregar]);
   // Com o formulário ou a transferência aberta não atualiza (a lista mexendo atrapalha quem está digitando)
-  useAutoRefresh(() => carregar(true), { topicos: ['checkpoints'], pausado: formAberto || Boolean(transferindo) });
+  useAutoRefresh(() => carregar(true), { topicos: ['checkpoints'], pausado: formAberto || importAberto || Boolean(transferindo) });
 
   const totalPorBuffet = useMemo(() => {
     const total = new Map<string, number>();
@@ -166,6 +212,7 @@ export default function MasterCheckpoints() {
     setEditando(cp);
     setForm({
       macAddress: cp.macAddress ?? '',
+      ip: cp.ip ?? '',
       epc: cp.epc ?? '',
       nome: cp.nome,
       tipo: cp.tipo || 'NFC',
@@ -183,12 +230,17 @@ export default function MasterCheckpoints() {
       toast.error('O EPC precisa ter os 6 últimos dígitos (0-9 e A-F)');
       return;
     }
+    if (form.ip.trim() && !ipValido(form.ip)) {
+      toast.error('IP inválido. Use o formato 192.168.0.50');
+      return;
+    }
     const feito = editando
       ? await executar(() => {
           // Só manda o que mudou. O número do checkpoint não é do master: o admin do buffet o define depois de receber.
           const dados: Parameters<typeof api.masterEditarCheckpoint>[1] = {};
           if (form.macAddress.trim().toUpperCase() !== (editando.macAddress ?? '')) dados.macAddress = form.macAddress.trim();
           if (ultimos6(form.epc) !== (editando.epc ?? '')) dados.epc = ultimos6(form.epc);
+          if (form.ip.trim() !== (editando.ip ?? '')) dados.ip = form.ip.trim();
           if (form.nome.trim() !== editando.nome) dados.nome = form.nome.trim();
           if (form.tipo !== editando.tipo) dados.tipo = form.tipo;
           if (form.proposito !== (editando.proposito || 'game')) dados.proposito = form.proposito;
@@ -197,12 +249,106 @@ export default function MasterCheckpoints() {
         }, 'Checkpoint atualizado')
       : await executar(() => api.masterCriarCheckpoint({
           macAddress: form.macAddress.trim(),
+          ip: form.ip.trim() || undefined,
           epc: ultimos6(form.epc) || undefined,
           nome: form.nome.trim() || undefined,
           tipo: form.tipo,
           proposito: form.proposito,
         }), 'Checkpoint cadastrado no estoque');
     if (feito) setFormAberto(false);
+  };
+
+  // Exporta o que está na tela (respeita o filtro e o buffet escolhidos). O arquivo serve de modelo para importar de volta.
+  const exportar = () => {
+    if (visiveis.length === 0) {
+      toast.error('Não há checkpoints para exportar');
+      return;
+    }
+    const csv = toCsv(
+      ['ID', 'Nome', 'MAC', 'IP', 'Tipo', 'Finalidade', 'EPC', 'Número', 'Situação', 'Buffet', 'Último sinal'],
+      visiveis.map((cp) => [
+        cp.id, cp.nome, cp.macAddress ?? '', cp.ip ?? '', cp.tipo, cp.proposito ?? 'game', cp.epc ?? '', cp.numCheck ?? '',
+        cp.statusTransferencia === 'aceito' ? 'Com o buffet' : 'Em estoque', buffetDe(cp) === '—' ? '' : buffetDe(cp),
+        cp.ultimoVisto ? new Date(cp.ultimoVisto).toLocaleString('pt-BR') : '',
+      ])
+    );
+    downloadCsv(`checkpoints-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+    toast.success(`${visiveis.length} checkpoint(s) exportado(s)`);
+  };
+
+  // O servidor procura o MAC na rede dele (ARP) e grava o IP. Um checkpoint, ou todos os que têm MAC.
+  const descobrirIp = (cp: CheckpointMaster) =>
+    void executar(() => api.masterDescobrirIp(cp.id), `IP de ${cp.nome} atualizado`);
+
+  const descobrirTodos = async () => {
+    setOcupado(true);
+    try {
+      const r = await api.masterDescobrirIps();
+      toast.success(
+        r.encontrados === 0
+          ? 'Nenhum checkpoint foi encontrado na rede'
+          : `${r.encontrados} de ${r.procurados} encontrado(s) na rede, ${r.atualizados} com IP atualizado`
+      );
+      await carregar(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Não foi possível procurar na rede');
+    } finally {
+      setOcupado(false);
+    }
+  };
+
+  const baixarModelo = () => {
+    downloadCsv(
+      'modelo-importar-checkpoints.csv',
+      toCsv(['MAC', 'IP', 'Nome', 'Tipo', 'Finalidade', 'EPC'], [['AA:BB:CC:DD:EE:FF', '192.168.0.50', 'Entrada principal', 'NFC', 'game', '']])
+    );
+  };
+
+  const abrirImportacao = () => {
+    setArquivoImport('');
+    setLinhasImport([]);
+    setResultadoImport(null);
+    setImportAberto(true);
+  };
+
+  const escolherArquivo = async (arquivo: File | undefined) => {
+    if (!arquivo) return;
+    try {
+      const tabela = parseCsv(await lerTextoDoArquivo(arquivo));
+      const colunas = (tabela[0] ?? []).map((c) => CABECALHOS_IMPORTACAO[chaveDoCabecalho(c)]);
+      if (!colunas.includes('macAddress')) {
+        toast.error('Não achei a coluna MAC na primeira linha do arquivo. Use o botão "Baixar modelo".');
+        return;
+      }
+      const linhas = tabela.slice(1).map((celulas) => {
+        const linha: LinhaImportacaoCheckpoint = { macAddress: '' };
+        colunas.forEach((campo, i) => { if (campo) linha[campo] = (celulas[i] ?? '').trim(); });
+        return linha;
+      });
+      if (linhas.length === 0) {
+        toast.error('O arquivo não tem nenhuma linha abaixo do cabeçalho');
+        return;
+      }
+      setArquivoImport(arquivo.name);
+      setLinhasImport(linhas);
+      setResultadoImport(null);
+    } catch {
+      toast.error('Não foi possível ler o arquivo');
+    }
+  };
+
+  const importar = async () => {
+    if (linhasImport.length === 0) return;
+    setOcupado(true);
+    try {
+      const resultado = await api.masterImportarCheckpoints(linhasImport);
+      setResultadoImport(resultado);
+      await carregar(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Não foi possível importar');
+    } finally {
+      setOcupado(false);
+    }
   };
 
   const transferir = async () => {
@@ -257,10 +403,24 @@ export default function MasterCheckpoints() {
             description="Cadastre os aparelhos pelo MAC e envie cada um para o buffet que vai usá-lo"
             icon={<Cpu size={28} />}
             action={
-              <Button variant="primary" onClick={abrirCadastro}>
-                <Plus size={16} className="mr-1.5" />
-                Cadastrar checkpoint
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="ghost" onClick={descobrirTodos} disabled={ocupado}>
+                  <Radar size={16} className="mr-1.5" />
+                  Buscar IPs
+                </Button>
+                <Button variant="ghost" onClick={abrirImportacao}>
+                  <Upload size={16} className="mr-1.5" />
+                  Importar
+                </Button>
+                <Button variant="ghost" onClick={exportar}>
+                  <Download size={16} className="mr-1.5" />
+                  Exportar
+                </Button>
+                <Button variant="primary" onClick={abrirCadastro}>
+                  <Plus size={16} className="mr-1.5" />
+                  Cadastrar checkpoint
+                </Button>
+              </div>
             }
           />
 
@@ -337,17 +497,17 @@ export default function MasterCheckpoints() {
                         />
                       )}
                     </th>
-                    {['Aparelho', 'Número', 'Situação', 'Buffet', 'Sinal', 'Ações'].map((titulo) => (
+                    {['Aparelho', 'IP', 'Número', 'Situação', 'Buffet', 'Sinal', 'Ações'].map((titulo) => (
                       <th key={titulo} className="pb-3 pr-4 text-sm font-body font-semibold text-gray-400">{titulo}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {carregando ? (
-                    <tr><td colSpan={7} className="py-8 text-center text-gray-500">Carregando checkpoints...</td></tr>
+                    <tr><td colSpan={8} className="py-8 text-center text-gray-500">Carregando checkpoints...</td></tr>
                   ) : visiveis.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-gray-500">
+                      <td colSpan={8} className="py-8 text-center text-gray-500">
                         {lista.length === 0
                           ? 'Nenhum checkpoint cadastrado. Clique em "Cadastrar checkpoint" e informe o MAC da placa.'
                           : doBuffet.length === 0
@@ -376,6 +536,19 @@ export default function MasterCheckpoints() {
                           {' · '}{cp.tipo}{cp.proposito === 'reception' ? ' · recepção' : cp.proposito === 'score' ? ' · pontuação' : ''}
                         </p>
                       </td>
+                      <td className="py-3 pr-4 text-sm font-mono text-gray-300">
+                        {cp.ip ? (
+                          <a
+                            href={`http://${cp.ip}/config`}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Abrir a página de configuração da placa (precisa estar na mesma rede)"
+                            className="text-primary hover:underline"
+                          >
+                            {cp.ip}
+                          </a>
+                        ) : '—'}
+                      </td>
                       <td className="py-3 pr-4 text-sm font-mono text-gray-300">{cp.numCheck ?? '—'}</td>
                       <td className="py-3 pr-4">
                         <BadgeSituacao situacao={cp.statusTransferencia} />
@@ -399,6 +572,16 @@ export default function MasterCheckpoints() {
                       </td>
                       <td className="py-3">
                         <div className="flex items-center gap-1">
+                          {cp.macAddress && (
+                            <button
+                              onClick={() => descobrirIp(cp)}
+                              disabled={ocupado}
+                              className="p-1.5 rounded-lg text-gray-400 hover:text-primary hover:bg-surface transition-colors disabled:opacity-50"
+                              title="Descobrir o IP pelo MAC (procura na rede do servidor)" aria-label={`Descobrir o IP de ${cp.nome}`}
+                            >
+                              <Radar size={16} />
+                            </button>
+                          )}
                           {cp.statusTransferencia === 'estoque' && (
                             <button
                               onClick={() => abrirEnvio([cp])}
@@ -458,6 +641,20 @@ export default function MasterCheckpoints() {
             Aparece no Serial Monitor ao ligar a placa e na página /config dela. Digite só 0-9 e A-F: os dois-pontos entram sozinhos. Pode colar com dois-pontos, hífen ou sem separador.
           </p>
           <Input
+            label="Endereço IP (opcional)"
+            placeholder="192.168.0.50"
+            value={form.ip}
+            onChange={(e) => setForm({ ...form, ip: e.target.value.replace(/[^0-9.]/g, '') })}
+            maxLength={15}
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono"
+            error={form.ip.trim() && !ipValido(form.ip) ? 'IP incompleto ou inválido. Exemplo: 192.168.0.50' : undefined}
+          />
+          <p className="-mt-2 text-xs text-gray-500">
+            A placa informa o próprio IP a cada sinal que envia (a cada minuto), então este campo se atualiza sozinho quando ela está ligada na rede. Digite só se quiser deixar anotado antes.
+          </p>
+          <Input
             label="EPC - últimos 6 dígitos (opcional)"
             placeholder="Ex: 3B1C2D"
             value={form.epc}
@@ -506,6 +703,77 @@ export default function MasterCheckpoints() {
             <Button variant="primary" onClick={salvar} disabled={ocupado}>
               {ocupado ? 'Salvando...' : editando ? 'Atualizar' : 'Cadastrar'}
             </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={importAberto}
+        onClose={() => setImportAberto(false)}
+        title="Importar lista de checkpoints"
+        size="lg"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-gray-400">
+            Envie um arquivo CSV (o Excel salva assim: "CSV delimitado por vírgulas" ou "CSV UTF-8"). A primeira linha precisa ter os
+            cabeçalhos; só <strong className="text-white">MAC</strong> é obrigatório. Colunas aceitas: MAC, IP, Nome, Tipo, Finalidade e EPC.
+            O arquivo do botão <strong className="text-white">Exportar</strong> também serve.
+          </p>
+          <ul className="list-disc space-y-1 pl-5 text-xs text-gray-500">
+            <li>MAC que ainda não existe: entra no estoque como checkpoint novo.</li>
+            <li>MAC que já existe: só atualiza o que vier preenchido (por exemplo o IP). Célula vazia não apaga nada.</li>
+            <li>Finalidade: game, reception ou score (também aceita Jogos, Recepção e Pontuação).</li>
+          </ul>
+
+          {!resultadoImport && (
+            <>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  type="file"
+                  accept=".csv,.txt,text/csv"
+                  onChange={(e) => { void escolherArquivo(e.target.files?.[0]); e.target.value = ''; }}
+                  aria-label="Arquivo CSV com os checkpoints"
+                  className="text-sm text-gray-300 file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-primary-500/20 file:px-3 file:py-1.5 file:text-sm file:text-white"
+                />
+                <button type="button" onClick={baixarModelo} className="text-sm text-primary hover:underline">
+                  Baixar modelo
+                </button>
+              </div>
+              {arquivoImport && (
+                <p className="text-sm text-gray-300">
+                  <span className="font-mono">{arquivoImport}</span>: {linhasImport.length} linha{linhasImport.length > 1 ? 's' : ''} para importar.
+                </p>
+              )}
+            </>
+          )}
+
+          {resultadoImport && (
+            <div className="space-y-3" role="status">
+              <div className="flex flex-wrap gap-2">
+                <Badge variant="success">{resultadoImport.criados} novo{resultadoImport.criados === 1 ? '' : 's'}</Badge>
+                <Badge variant="muted">{resultadoImport.atualizados} atualizado{resultadoImport.atualizados === 1 ? '' : 's'}</Badge>
+                <Badge variant="muted">{resultadoImport.semMudanca} sem mudança</Badge>
+                {resultadoImport.erros.length > 0 && <Badge variant="warning">{resultadoImport.erros.length} com erro</Badge>}
+              </div>
+              {resultadoImport.erros.length > 0 && (
+                <div className="max-h-48 overflow-y-auto rounded-lg border border-white/10 p-3 text-xs text-gray-300">
+                  {resultadoImport.erros.map((e) => (
+                    <p key={`${e.linha}-${e.mac}`}>
+                      <span className="text-gray-500">Linha {e.linha}</span>{e.mac && <> · <span className="font-mono">{e.mac}</span></>}: {e.erro}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="ghost" onClick={() => setImportAberto(false)}>{resultadoImport ? 'Fechar' : 'Cancelar'}</Button>
+            {!resultadoImport && (
+              <Button variant="primary" onClick={importar} disabled={ocupado || linhasImport.length === 0}>
+                {ocupado ? 'Importando...' : 'Importar'}
+              </Button>
+            )}
           </div>
         </div>
       </Modal>
