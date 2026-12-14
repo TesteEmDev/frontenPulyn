@@ -128,6 +128,8 @@ export interface CheckpointMaster {
   id: number;
   numCheck: string | null;
   macAddress: string | null;
+  // Último IP que a placa informou no heartbeat (ou o que o master digitou)
+  ip: string | null;
   nome: string;
   tipo: string;
   proposito: string | null;
@@ -147,6 +149,23 @@ export interface CheckpointMaster {
   devolvidoPorNome: string | null;
   // Só o master recebe este dado (as rotas dos buffets não o devolvem)
   epc: string | null;
+}
+
+export interface LinhaImportacaoCheckpoint {
+  macAddress: string;
+  ip?: string;
+  nome?: string;
+  tipo?: string;
+  proposito?: string;
+  epc?: string;
+}
+
+export interface ResultadoImportacaoCheckpoints {
+  criados: number;
+  atualizados: number;
+  semMudanca: number;
+  // `linha` é a posição na planilha (o cabeçalho é a linha 1)
+  erros: { linha: number; mac: string; erro: string }[];
 }
 
 export interface BuffetOpcao {
@@ -2120,12 +2139,26 @@ export const api = {
     return pedirMasterCheckpoints<BuffetOpcao[]>('/buffets');
   },
 
-  masterCriarCheckpoint(dados: { macAddress: string; nome?: string; tipo?: string; proposito?: string; epc?: string }) {
+  masterCriarCheckpoint(dados: { macAddress: string; nome?: string; tipo?: string; proposito?: string; epc?: string; ip?: string }) {
     return pedirMasterCheckpoints<CheckpointMaster>('', { method: 'POST', body: JSON.stringify(dados) });
   },
 
-  masterEditarCheckpoint(id: number, dados: { macAddress?: string; nome?: string; tipo?: string; proposito?: string; epc?: string }) {
+  masterEditarCheckpoint(id: number, dados: { macAddress?: string; nome?: string; tipo?: string; proposito?: string; epc?: string; ip?: string }) {
     return pedirMasterCheckpoints<CheckpointMaster>(`/${id}`, { method: 'PATCH', body: JSON.stringify(dados) });
+  },
+
+  // O servidor procura o MAC na rede dele e grava o IP. Só funciona no servidor local (mesma rede das placas).
+  masterDescobrirIp(id: number) {
+    return pedirMasterCheckpoints<CheckpointMaster>(`/${id}/descobrir-ip`, { method: 'POST' });
+  },
+
+  masterDescobrirIps() {
+    return pedirMasterCheckpoints<{ procurados: number; encontrados: number; atualizados: number }>('/descobrir-ips', { method: 'POST', body: JSON.stringify({}) });
+  },
+
+  // Importa a lista lida da planilha: cria os MACs novos e atualiza os que já existem (só o que veio preenchido)
+  masterImportarCheckpoints(linhas: LinhaImportacaoCheckpoint[]) {
+    return pedirMasterCheckpoints<ResultadoImportacaoCheckpoints>('/importar', { method: 'POST', body: JSON.stringify({ linhas }) });
   },
 
   masterTransferirCheckpoint(id: number, empresaId: string) {
