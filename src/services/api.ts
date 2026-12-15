@@ -2188,6 +2188,12 @@ export const api = {
   masterRemoverPulseiras(codigos: string[]) {
     return pedirJson<{ removidas: string[] }>(`${API_URL}/master/pulseiras/remover`, enviarCodigos(codigos));
   },
+  masterExcluirPulseiras(itens: { empresaId: string; codigo: string }[]) {
+    return pedirJson<{ apagadas: string[]; emUso: string[]; naoEncontradas: string[] }>(
+      `${API_URL}/master/pulseiras/excluir`,
+      { method: 'POST', body: JSON.stringify({ itens }) },
+    );
+  },
   masterPulseirasNosBuffets(filtros: { empresaId?: string; status?: string; q?: string; limit?: number; offset?: number } = {}) {
     const parametros = new URLSearchParams();
     for (const [chave, valor] of Object.entries(filtros)) if (valor !== undefined && valor !== '') parametros.set(chave, String(valor));

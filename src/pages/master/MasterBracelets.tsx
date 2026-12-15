@@ -195,7 +195,32 @@ export default function MasterBracelets() {
       setSelecionadas((atual) => new Set([...atual].filter((c) => !codigos.includes(c)))));
   };
 
-  const totalNosBuffetsGeral = porBuffet.reduce((soma, b) => soma + b.total, 0);
+  // Apaga de vez uma pulseira que já é do buffet. Pede confirmação; pulseira em uso não é apagada.
+  const apagarDoBuffet = async (p: PulseiraDoBuffet) => {
+    if (p.status === 'em_uso') {
+      toast.error(`A pulseira ${p.codigo} está em uso${p.criancaNome ? ` por ${p.criancaNome}` : ''}. Solte a criança antes de apagar.`);
+      return;
+    }
+    const confirmado = await confirmar(
+      `Apagar a pulseira ${p.codigo} do buffet ${p.buffetNome}? Ela some do sistema e o buffet não poderá mais usá-la. Isso não pode ser desfeito.`,
+      { titulo: 'Apagar pulseira', confirmar: 'Apagar', perigo: true },
+    );
+    if (!confirmado) return;
+    setOcupado(true);
+    try {
+      const r = await api.masterExcluirPulseiras([{ empresaId: p.empresaId, codigo: p.codigo }]);
+      if (r.apagadas.length > 0) toast.success(`Pulseira ${p.codigo} apagada`);
+      else if (r.emUso.length > 0) toast.error(`A pulseira ${p.codigo} está em uso. Solte a criança antes de apagar.`);
+      else toast.error('A pulseira não foi encontrada (talvez já tenha sido apagada)');
+      await Promise.all([carregarNosBuffets(false), carregarTotais(), carregar(true)]);
+    } catch (erro) {
+      toast.error(erro instanceof Error ? erro.message : 'Não foi possível apagar a pulseira');
+    } finally {
+      setOcupado(false);
+    }
+  };
+
+  const totalNosBuffetsGeral =porBuffet.reduce((soma, b) => soma + b.total, 0);
   const cartoes = [
     { rotulo: 'Em estoque', valor: resumo?.estoque ?? 0, icone: <Boxes size={20} />, cor: 'text-primary-300' },
     { rotulo: 'Aguardando aceite', valor: resumo?.pendentes ?? 0, icone: <Hourglass size={20} />, cor: 'text-warning' },
@@ -416,14 +441,14 @@ export default function MasterBracelets() {
               <table className="w-full text-left">
                 <thead className="sticky top-0 bg-dark-card">
                   <tr className="border-b border-border">
-                    {['Código', 'Buffet', 'Situação', 'Criança', 'Origem'].map((titulo) => (
+                    {['Código', 'Buffet', 'Situação', 'Criança', 'Origem', ''].map((titulo) => (
                       <th key={titulo} className="pb-3 pr-4 text-sm font-body font-semibold text-gray-400">{titulo}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {nosBuffets.length === 0 ? (
-                    <tr><td colSpan={5} className="py-8 text-center text-gray-500">{carregando ? 'Carregando...' : 'Nenhuma pulseira encontrada.'}</td></tr>
+                    <tr><td colSpan={6} className="py-8 text-center text-gray-500">{carregando ? 'Carregando...' : 'Nenhuma pulseira encontrada.'}</td></tr>
                   ) : nosBuffets.map((p) => {
                     const situacao = SITUACAO_DA_PULSEIRA[p.status] ?? { texto: p.status, variante: 'muted' as const };
                     return (
@@ -432,7 +457,18 @@ export default function MasterBracelets() {
                         <td className="py-2.5 pr-4 text-sm text-gray-300">{p.buffetNome}</td>
                         <td className="py-2.5 pr-4"><Badge variant={situacao.variante}>{situacao.texto}</Badge></td>
                         <td className="py-2.5 pr-4 text-sm text-gray-400">{p.criancaNome ?? '—'}</td>
-                        <td className="py-2.5 text-sm text-gray-400">{p.doMaster ? 'Enviada pela Pulyn' : 'Cadastrada pelo buffet'}</td>
+                        <td className="py-2.5 pr-4 text-sm text-gray-400">{p.doMaster ? 'Enviada pela Pulyn' : 'Cadastrada pelo buffet'}</td>
+                        <td className="py-2.5 text-right">
+                          <button
+                            onClick={() => void apagarDoBuffet(p)}
+                            disabled={ocupado}
+                            className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-surface hover:text-danger disabled:opacity-40"
+                            title={p.status === 'em_uso' ? 'Em uso: solte a criança antes de apagar' : 'Apagar pulseira'}
+                            aria-label={`Apagar a pulseira ${p.codigo}`}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
