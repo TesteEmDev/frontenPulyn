@@ -10,12 +10,17 @@ import {
   Download,
   Upload,
   Radar,
+  Server,
+  Search,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   api,
   type BuffetOpcao,
   type CheckpointMaster,
   type LinhaImportacaoCheckpoint,
+  type PedidoDeTrocaDeServidor,
   type ResultadoImportacaoCheckpoints,
 } from '../../services/api';
 import { downloadCsv, parseCsv, toCsv } from '../../utils/csv';
@@ -61,6 +66,11 @@ const foiDevolvido = (cp: CheckpointMaster) => cp.statusTransferencia === 'estoq
 
 // O EPC do checkpoint guarda só os 6 últimos dígitos (colar o EPC inteiro também funciona)
 const ultimos6 = mascaraEpc;
+
+const TAMANHOS_DE_PAGINA = [15, 30, 50, 100];
+
+// Só letras e números, em minúsculas: "8C:94:df" e "8c94DF" ficam iguais
+const soAlfanumerico = (texto: string) => texto.toLowerCase().replace(/[^0-9a-z]/g, '');
 
 const estaOnline = (cp: CheckpointMaster) =>
   Boolean(cp.ultimoVisto) && Date.now() - new Date(cp.ultimoVisto as string).getTime() < ONLINE_ATE_MS;
@@ -121,6 +131,9 @@ export default function MasterCheckpoints() {
   const [carregando, setCarregando] = useState(true);
   const [filtro, setFiltro] = useState<Filtro>('todos');
   const [buffetFiltro, setBuffetFiltro] = useState(TODOS_BUFFETS);
+  const [busca, setBusca] = useState('');
+  const [pagina, setPagina] = useState(1);
+  const [porPagina, setPorPagina] = useState(15);
   const [ocupado, setOcupado] = useState(false);
 
   // Cadastro/edição
@@ -140,6 +153,12 @@ export default function MasterCheckpoints() {
   const [destino, setDestino] = useState('');
   // Marcados na lista (só os que estão em estoque podem ser enviados)
   const [selecionados, setSelecionados] = useState<Set<number>>(new Set());
+
+  // Troca em massa do endereço do servidor dos checkpoints online
+  const [servidorAberto, setServidorAberto] = useState(false);
+  const [servidorNovo, setServidorNovo] = useState('');
+  const [servidorBuffet, setServidorBuffet] = useState(TODOS_BUFFETS);
+  const [pedidosServidor, setPedidosServidor] = useState<PedidoDeTrocaDeServidor[]>([]);
 
   const carregar = useCallback(async (silencioso = false) => {
     try {
@@ -171,20 +190,40 @@ export default function MasterCheckpoints() {
     [lista, buffetFiltro]
   );
 
+  // Busca: o MAC vale com ou sem ":" (ex.: "94df61" acha 8C:94:DF:61:FE:3C); também acha por nome, IP, número, EPC e buffet
+  const daBusca = useMemo(() => {
+    const texto = busca.trim().toLowerCase();
+    const compacto = soAlfanumerico(texto);
+    if (!texto) return doBuffet;
+    return doBuffet.filter((c) =>
+      (compacto !== '' && (soAlfanumerico(c.macAddress ?? '').includes(compacto) || soAlfanumerico(c.epc ?? '').includes(compacto)))
+      || [c.nome, c.ip, c.numCheck, c.empresaNome].some((campo) => String(campo ?? '').toLowerCase().includes(texto))
+    );
+  }, [doBuffet, busca]);
+
   const contagem = useMemo(() => ({
-    estoque: doBuffet.filter((c) => c.statusTransferencia === 'estoque').length,
-    aceito: doBuffet.filter((c) => c.statusTransferencia === 'aceito').length,
-    devolvido: doBuffet.filter(foiDevolvido).length,
-  }), [doBuffet]);
+    estoque: daBusca.filter((c) => c.statusTransferencia === 'estoque').length,
+    aceito: daBusca.filter((c) => c.statusTransferencia === 'aceito').length,
+    devolvido: daBusca.filter(foiDevolvido).length,
+  }), [daBusca]);
 
   const visiveis = useMemo(
     () => {
-      if (filtro === 'todos') return doBuffet;
-      if (filtro === 'devolvido') return doBuffet.filter(foiDevolvido);
-      return doBuffet.filter((c) => c.statusTransferencia === filtro);
+      if (filtro === 'todos') return daBusca;
+      if (filtro === 'devolvido') return daBusca.filter(foiDevolvido);
+      return daBusca.filter((c) => c.statusTransferencia === filtro);
     },
-    [doBuffet, filtro]
+    [daBusca, filtro]
   );
+
+  // Paginação: voltar à primeira página quando muda o filtro, a busca ou o tamanho da página
+  const totalPaginas = Math.max(1, Math.ceil(visiveis.length / porPagina));
+  const paginaAtual = Math.min(pagina, totalPaginas);
+  const daPagina = useMemo(
+    () => visiveis.slice((paginaAtual - 1) * porPagina, paginaAtual * porPagina),
+    [visiveis, paginaAtual, porPagina]
+  );
+  useEffect(() => { setPagina(1); }, [filtro, buffetFiltro, busca, porPagina]);
 
   // Roda uma ação com o botão travado, avisa o resultado e recarrega a lista.
   const executar = async (acao: () => Promise<unknown>, sucesso: string): Promise<boolean> => {
@@ -386,6 +425,63 @@ export default function MasterCheckpoints() {
   const buffetDe = (cp: CheckpointMaster) =>
     (cp.statusTransferencia === 'aceito' ? cp.empresaNome : null) || '—';
 
+  // ---- Trocar o servidor dos checkpoints online ----
+  // Só entram os que já são de um buffet e estão online agora (a placa busca o pedido no heartbeat, a cada 60 s).
+  const alvosDoServidor = useMemo(
+    () => lista.filter((c) => c.statusTransferencia === 'aceito' && estaOnline(c)
+      && (servidorBuffet === TODOS_BUFFETS || buffetIdDe(c) === servidorBuffet)),
+    [lista, servidorBuffet]
+  );
+  const enderecoNovo = servidorNovo.trim().replace(/\/+$/, '');
+  const enderecoValido = /^https:\/\/[^\s"'\\<>]{4,112}$/.test(enderecoNovo);
+
+  const carregarPedidosServidor = useCallback(async () => {
+    try { setPedidosServidor(await api.masterSituacaoDaTrocaDeServidor()); } catch { /* o resto da tela segue */ }
+  }, []);
+
+  // Com a janela aberta, acompanha cada placa (aguardando, trocado ou falhou)
+  useEffect(() => {
+    if (!servidorAberto) return undefined;
+    void carregarPedidosServidor();
+    const intervalo = window.setInterval(() => { void carregarPedidosServidor(); }, 8000);
+    return () => window.clearInterval(intervalo);
+  }, [servidorAberto, carregarPedidosServidor]);
+
+  const trocarServidor = async () => {
+    if (!enderecoValido || alvosDoServidor.length === 0) return;
+    const aviso = `Trocar o servidor de ${alvosDoServidor.length} checkpoint(s) online para ${enderecoNovo}?\n\n`
+      + 'Cada placa testa o endereço novo antes de trocar: se não conseguir falar com ele (ou se o cadastro dela não existir lá), '
+      + 'ela continua no endereço atual. Mesmo assim, confira o endereço: placas que trocarem só voltam a ser alcançadas por ele.';
+    if (!(await confirmar(aviso, { titulo: 'Trocar o servidor dos checkpoints', confirmar: 'Trocar', perigo: true }))) return;
+    setOcupado(true);
+    try {
+      const r = await api.masterTrocarServidor({ servidor: enderecoNovo, ...(servidorBuffet ? { empresaId: servidorBuffet } : {}) });
+      toast.success(`Pedido enviado a ${r.agendados.length} checkpoint(s). Cada um troca em até ${r.esperaSegundos} s.`);
+      if (r.ignorados.length > 0) toast(`${r.ignorados.length} estavam offline e ficaram de fora`);
+      await carregarPedidosServidor();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Não foi possível pedir a troca');
+    } finally {
+      setOcupado(false);
+    }
+  };
+
+  const cancelarTrocaServidor = async () => {
+    try {
+      const r = await api.masterCancelarTrocaDeServidor();
+      toast.success(r.cancelados > 0 ? `${r.cancelados} pedido(s) cancelado(s)` : 'Não havia pedido aguardando');
+      await carregarPedidosServidor();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Não foi possível cancelar');
+    }
+  };
+
+  const resumoPedidos = useMemo(() => ({
+    aguardando: pedidosServidor.filter((p) => p.estado === 'aguardando').length,
+    trocado: pedidosServidor.filter((p) => p.estado === 'trocado').length,
+    falhou: pedidosServidor.filter((p) => p.estado === 'falhou').length,
+  }), [pedidosServidor]);
+
   return (
     <div className="flex h-screen bg-dark text-white overflow-hidden">
       <Sidebar
@@ -408,6 +504,10 @@ export default function MasterCheckpoints() {
                   <Radar size={16} className="mr-1.5" />
                   Buscar IPs
                 </Button>
+                <Button variant="ghost" onClick={() => setServidorAberto(true)}>
+                  <Server size={16} className="mr-1.5" />
+                  Trocar servidor
+                </Button>
                 <Button variant="ghost" onClick={abrirImportacao}>
                   <Upload size={16} className="mr-1.5" />
                   Importar
@@ -428,7 +528,7 @@ export default function MasterCheckpoints() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 {FILTROS.map((f) => {
-                  const total = f.valor === 'todos' ? doBuffet.length : contagem[f.valor];
+                  const total = f.valor === 'todos' ? daBusca.length : contagem[f.valor];
                   const ativo = filtro === f.valor;
                   return (
                     <button
@@ -446,22 +546,38 @@ export default function MasterCheckpoints() {
                   );
                 })}
               </div>
-              <select
-                id="mc-buffet"
-                aria-label="Buffet"
-                title="Ver os checkpoints de qual buffet"
-                value={buffetFiltro}
-                onChange={(e) => setBuffetFiltro(e.target.value)}
-                className="w-48 px-2 py-1.5 bg-gray-900 border border-gray-600 rounded-lg text-white font-body text-sm cursor-pointer"
-              >
-                <option value={TODOS_BUFFETS} style={OPTION_STYLE}>Todos os buffets ({lista.length})</option>
-                <option value={SEM_BUFFET} style={OPTION_STYLE}>Sem buffet ({totalPorBuffet.get(SEM_BUFFET) ?? 0})</option>
-                {buffets.map((b) => (
-                  <option key={b.empresaId} value={b.empresaId} style={OPTION_STYLE}>
-                    {b.nome} ({totalPorBuffet.get(b.empresaId) ?? 0})
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500" aria-hidden="true" />
+                  <input
+                    type="search"
+                    id="mc-busca"
+                    aria-label="Buscar checkpoint"
+                    placeholder="Buscar por MAC, nome ou IP"
+                    value={busca}
+                    onChange={(e) => setBusca(e.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="w-60 rounded-lg border border-gray-600 bg-gray-900 py-1.5 pl-8 pr-2 font-body text-sm text-white placeholder-gray-500 focus:border-primary-400 focus:outline-none"
+                  />
+                </div>
+                <select
+                  id="mc-buffet"
+                  aria-label="Buffet"
+                  title="Ver os checkpoints de qual buffet"
+                  value={buffetFiltro}
+                  onChange={(e) => setBuffetFiltro(e.target.value)}
+                  className="w-48 px-2 py-1.5 bg-gray-900 border border-gray-600 rounded-lg text-white font-body text-sm cursor-pointer"
+                >
+                  <option value={TODOS_BUFFETS} style={OPTION_STYLE}>Todos os buffets ({lista.length})</option>
+                  <option value={SEM_BUFFET} style={OPTION_STYLE}>Sem buffet ({totalPorBuffet.get(SEM_BUFFET) ?? 0})</option>
+                  {buffets.map((b) => (
+                    <option key={b.empresaId} value={b.empresaId} style={OPTION_STYLE}>
+                      {b.nome} ({totalPorBuffet.get(b.empresaId) ?? 0})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </Card>
 
@@ -492,7 +608,7 @@ export default function MasterCheckpoints() {
                           checked={todosMarcados}
                           onChange={alternarTodos}
                           aria-label="Selecionar todos os checkpoints em estoque"
-                          title="Selecionar todos os que estão em estoque"
+                          title="Selecionar todos os que estão em estoque (de todas as páginas)"
                           className="h-4 w-4 cursor-pointer accent-primary"
                         />
                       )}
@@ -512,10 +628,12 @@ export default function MasterCheckpoints() {
                           ? 'Nenhum checkpoint cadastrado. Clique em "Cadastrar checkpoint" e informe o MAC da placa.'
                           : doBuffet.length === 0
                             ? 'Este buffet ainda não tem checkpoints. Transfira um do estoque para ele.'
-                            : 'Nenhum checkpoint nesta situação.'}
+                            : busca.trim() !== ''
+                              ? `Nenhum checkpoint encontrado para "${busca.trim()}".`
+                              : 'Nenhum checkpoint nesta situação.'}
                       </td>
                     </tr>
-                  ) : visiveis.map((cp) => (
+                  ) : daPagina.map((cp) => (
                     <tr key={cp.id} className="hover:bg-surface/50 transition-colors">
                       <td className="py-3 pr-2">
                         {cp.statusTransferencia === 'estoque' && (
@@ -614,6 +732,34 @@ export default function MasterCheckpoints() {
                 </tbody>
               </table>
             </div>
+
+            {visiveis.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+                <p className="text-sm text-gray-400" role="status">
+                  Mostrando <strong className="text-white">{(paginaAtual - 1) * porPagina + 1}</strong>
+                  {' a '}<strong className="text-white">{Math.min(paginaAtual * porPagina, visiveis.length)}</strong>
+                  {' de '}<strong className="text-white">{visiveis.length}</strong>
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="mc-por-pagina" className="text-sm text-gray-400">Por página</label>
+                  <select
+                    id="mc-por-pagina"
+                    value={porPagina}
+                    onChange={(e) => setPorPagina(Number(e.target.value))}
+                    className="rounded-lg border border-gray-600 bg-gray-900 px-2 py-1.5 font-body text-sm text-white cursor-pointer"
+                  >
+                    {TAMANHOS_DE_PAGINA.map((n) => <option key={n} value={n} style={OPTION_STYLE}>{n}</option>)}
+                  </select>
+                  <Button variant="ghost" className="border border-border" disabled={paginaAtual <= 1} onClick={() => setPagina(paginaAtual - 1)} aria-label="Página anterior">
+                    <ChevronLeft size={16} />
+                  </Button>
+                  <span className="text-sm text-gray-300">Página {paginaAtual} de {totalPaginas}</span>
+                  <Button variant="ghost" className="border border-border" disabled={paginaAtual >= totalPaginas} onClick={() => setPagina(paginaAtual + 1)} aria-label="Próxima página">
+                    <ChevronRight size={16} />
+                  </Button>
+                </div>
+              </div>
+            )}
           </Card>
         </div>
       </main>
@@ -774,6 +920,89 @@ export default function MasterCheckpoints() {
                 {ocupado ? 'Importando...' : 'Importar'}
               </Button>
             )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal isOpen={servidorAberto} onClose={() => setServidorAberto(false)} title="Trocar o servidor dos checkpoints" size="lg">
+        <div className="space-y-4">
+          <p className="text-sm text-gray-400">
+            Digite o endereço que os checkpoints devem passar a usar. Os que estão <strong className="text-white">online</strong> recebem o pedido no
+            próximo sinal (até 1 minuto), testam o endereço novo e, se der certo, salvam e reiniciam sozinhos.
+          </p>
+
+          <Input
+            label="Endereço do servidor"
+            placeholder="https://192.168.0.60"
+            value={servidorNovo}
+            onChange={(e) => setServidorNovo(e.target.value)}
+            maxLength={120}
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono"
+            error={servidorNovo.trim() !== '' && !enderecoValido ? 'Use https:// e o endereço, sem espaços (ex.: https://192.168.0.60)' : undefined}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button variant="ghost" className="border border-border" onClick={() => setServidorNovo(window.location.origin)}>
+              Usar o endereço deste site ({window.location.origin})
+            </Button>
+          </div>
+
+          <div>
+            <label htmlFor="mc-servidor-buffet" className="mb-1.5 block text-sm font-body font-semibold text-gray-300">Quais checkpoints</label>
+            <select
+              id="mc-servidor-buffet"
+              value={servidorBuffet}
+              onChange={(e) => setServidorBuffet(e.target.value)}
+              className={SELECT_CLASSES}
+            >
+              <option value={TODOS_BUFFETS} style={OPTION_STYLE}>Todos os buffets</option>
+              {buffets.map((b) => <option key={b.empresaId} value={b.empresaId} style={OPTION_STYLE}>{b.nome}</option>)}
+            </select>
+            <p className="mt-1.5 text-sm text-gray-400" role="status">
+              <strong className="text-white">{alvosDoServidor.length}</strong> checkpoint{alvosDoServidor.length === 1 ? '' : 's'} online
+              {alvosDoServidor.length === 0 ? ' (nenhum recebe o pedido agora)' : ' vão receber o pedido'}.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
+            Placas com firmware antigo não entendem este pedido e ficam em &quot;aguardando&quot;. É preciso gravar o firmware novo nelas uma vez.
+            O pedido fica guardado por 24 h neste servidor.
+          </div>
+
+          {pedidosServidor.length > 0 && (
+            <div>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm text-gray-300">
+                  <span className="text-warning">{resumoPedidos.aguardando} aguardando</span> ·{' '}
+                  <span className="text-success">{resumoPedidos.trocado} trocado{resumoPedidos.trocado === 1 ? '' : 's'}</span> ·{' '}
+                  <span className="text-danger">{resumoPedidos.falhou} falhou</span>
+                </p>
+                {resumoPedidos.aguardando > 0 && (
+                  <Button variant="ghost" className="border border-border" onClick={cancelarTrocaServidor}>Cancelar os que aguardam</Button>
+                )}
+              </div>
+              <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                {pedidosServidor.map((p) => (
+                  <li key={p.checkpointId} className="flex items-center gap-2 rounded-lg bg-white/[0.03] px-3 py-2 text-sm">
+                    <Badge variant={p.estado === 'trocado' ? 'success' : p.estado === 'falhou' ? 'danger' : 'warning'}>
+                      {p.estado === 'trocado' ? 'Trocado' : p.estado === 'falhou' ? 'Falhou' : 'Aguardando'}
+                    </Badge>
+                    <span className="min-w-0 flex-1 truncate text-white">{p.nome}</span>
+                    <span className="min-w-0 max-w-[55%] truncate text-xs text-gray-400" title={p.detalhe ?? p.servidor}>
+                      {p.estado === 'falhou' ? p.detalhe : p.servidor}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="ghost" onClick={() => setServidorAberto(false)}>Fechar</Button>
+            <Button variant="primary" onClick={trocarServidor} disabled={ocupado || !enderecoValido || alvosDoServidor.length === 0}>
+              {ocupado ? 'Enviando...' : `Trocar em ${alvosDoServidor.length}`}
+            </Button>
           </div>
         </div>
       </Modal>
