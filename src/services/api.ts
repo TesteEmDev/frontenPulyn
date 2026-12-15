@@ -124,6 +124,19 @@ export interface CheckpointRecebido {
 }
 
 // Checkpoint visto pelo super admin (estoque, transferido para um buffet, ou já aceito por ele).
+export interface PedidoDeTrocaDeServidor {
+  checkpointId: string;
+  id: number | null;
+  nome: string;
+  servidor: string;
+  // aguardando: a placa ainda não buscou o pedido (ou é de firmware antigo); trocado: já usa o endereço novo;
+  // falhou: a placa não conseguiu usar o endereço novo e ficou no atual (o motivo vem em `detalhe`)
+  estado: 'aguardando' | 'trocado' | 'falhou';
+  detalhe: string | null;
+  pedidoEm: string;
+  atualizadoEm: string;
+}
+
 export interface CheckpointMaster {
   id: number;
   numCheck: string | null;
@@ -2150,6 +2163,22 @@ export const api = {
   // O servidor procura o MAC na rede dele e grava o IP. Só funciona no servidor local (mesma rede das placas).
   masterDescobrirIp(id: number) {
     return pedirMasterCheckpoints<CheckpointMaster>(`/${id}/descobrir-ip`, { method: 'POST' });
+  },
+
+  // Troca em massa do endereço do servidor dos checkpoints online. Sem `empresaId` vale para todos os buffets.
+  masterTrocarServidor(dados: { servidor: string; empresaId?: string }) {
+    return pedirMasterCheckpoints<{
+      servidor: string;
+      agendados: { id: number; checkpointId: string; nome: string }[];
+      ignorados: { id: number; nome: string }[];
+      esperaSegundos: number;
+    }>('/trocar-servidor', { method: 'POST', body: JSON.stringify(dados) });
+  },
+  masterSituacaoDaTrocaDeServidor() {
+    return pedirMasterCheckpoints<PedidoDeTrocaDeServidor[]>('/trocar-servidor');
+  },
+  masterCancelarTrocaDeServidor() {
+    return pedirMasterCheckpoints<{ cancelados: number }>('/trocar-servidor/cancelar', { method: 'POST', body: JSON.stringify({}) });
   },
 
   masterDescobrirIps() {
