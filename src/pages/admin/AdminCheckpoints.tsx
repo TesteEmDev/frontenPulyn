@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
-  MapPin, Lightbulb, Volume2, Edit, Trash2, QrCode, MoreVertical, Undo2, ArrowRightLeft
+  MapPin, Lightbulb, Volume2, Edit, Trash2, QrCode, MoreVertical, Undo2, ArrowRightLeft, Search, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../../hooks/useAuth';
@@ -30,6 +30,11 @@ const ALL_EVENTS = 'all';
 const podeTestar = (cp: any) => cp.status === 'online';
 const motivoSemTeste = () => 'Checkpoint offline: não dá para testar';
 
+const TAMANHOS_DE_PAGINA = [15, 30, 50, 100];
+
+// Só letras e números, em minúsculas: "8C:94:df" e "8c94DF" ficam iguais
+const soAlfanumerico = (texto: string) => texto.toLowerCase().replace(/[^0-9a-z]/g, '');
+
 export default function AdminCheckpoints() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -42,7 +47,25 @@ export default function AdminCheckpoints() {
     const valor = String(cp?.proposito || 'game').toLowerCase();
     return valor === 'reception' || valor === 'score' ? valor : 'game';
   };
-  const checkpointsVisiveis = checkpointsList.filter((cp) => filtroFinalidade === 'todos' || finalidadeDe(cp) === filtroFinalidade);
+  // Busca: o MAC vale com ou sem ":" (ex.: "94df61" acha 8C:94:DF:61:FE:3C); também acha por nome, número, evento e zona
+  const [busca, setBusca] = useState('');
+  const daBusca = (() => {
+    const texto = busca.trim().toLowerCase();
+    if (!texto) return checkpointsList;
+    const compacto = soAlfanumerico(texto);
+    return checkpointsList.filter((cp) =>
+      (compacto !== '' && soAlfanumerico(String(cp.macAddress ?? '')).includes(compacto))
+      || [cp.name, numeroDoCheckpoint(cp), cp.evento_name, cp.zone].some((campo) => String(campo ?? '').toLowerCase().includes(texto))
+    );
+  })();
+  const checkpointsVisiveis = daBusca.filter((cp) => filtroFinalidade === 'todos' || finalidadeDe(cp) === filtroFinalidade);
+  // Paginação: 15 linhas por vez; volta à primeira página quando muda o evento, a finalidade, a busca ou o tamanho
+  const [pagina, setPagina] = useState(1);
+  const [porPagina, setPorPagina] = useState(15);
+  const totalPaginas = Math.max(1, Math.ceil(checkpointsVisiveis.length / porPagina));
+  const paginaAtual = Math.min(pagina, totalPaginas);
+  const daPagina = checkpointsVisiveis.slice((paginaAtual - 1) * porPagina, paginaAtual * porPagina);
+  useEffect(() => { setPagina(1); }, [filtroFinalidade, selectedEventId, busca, porPagina]);
   // Sobe quando um checkpoint recebido entra num evento, para a lista recarregar.
   const [recarregar, setRecarregar] = useState(0);
 
@@ -437,7 +460,7 @@ export default function AdminCheckpoints() {
 
           {/* Event Selector */}
           <Card>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <label className="text-sm font-body font-medium text-gray-300">Evento:</label>
               <select
                 value={selectedEventId || ''}
@@ -453,7 +476,7 @@ export default function AdminCheckpoints() {
               </select>
               <div className="flex items-center gap-1.5" role="group" aria-label="Finalidade dos checkpoints">
                 {([['todos', 'Todos'], ['game', 'Jogo'], ['reception', 'Recepção'], ['score', 'Pontuação']] as const).map(([valor, rotulo]) => {
-                  const total = checkpointsList.filter((cp) => valor === 'todos' || finalidadeDe(cp) === valor).length;
+                  const total = daBusca.filter((cp) => valor === 'todos' || finalidadeDe(cp) === valor).length;
                   return (
                     <button
                       key={valor}
@@ -466,6 +489,19 @@ export default function AdminCheckpoints() {
                     </button>
                   );
                 })}
+              </div>
+              <div className="relative">
+                <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500" aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="Buscar checkpoint"
+                  placeholder="Buscar por MAC, nome ou número"
+                  value={busca}
+                  onChange={(e) => setBusca(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-64 rounded-lg border border-gray-600 bg-gray-900 py-1.5 pl-8 pr-2 font-body text-sm text-white placeholder-gray-500 focus:border-primary-400 focus:outline-none"
+                />
               </div>
               {selectedEventId && checkpointsList.length > 0 && (
                 <span className="text-xs text-gray-400 ml-auto">
@@ -495,7 +531,7 @@ export default function AdminCheckpoints() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {checkpointsVisiveis.length > 0 ? (
-                    checkpointsVisiveis.map(cp => (
+                    daPagina.map(cp => (
                       <tr key={`${cp.eventoId || ''}-${cp.id}`} className="hover:bg-surface/50 transition-colors">
                         <td className="py-3 pr-4">
                           <p className="text-sm font-mono text-gray-300">{numeroDoCheckpoint(cp)}</p>
@@ -599,15 +635,45 @@ export default function AdminCheckpoints() {
                   ) : (
                     <tr>
                       <td colSpan={isAllEvents ? 9 : 8} className="py-8 text-center text-gray-500">
-                        {isAllEvents
-                          ? 'Nenhum checkpoint em nenhum evento.'
-                          : 'Nenhum checkpoint neste evento. Os checkpoints chegam do super admin e você os coloca no evento.'}
+                        {busca.trim() !== '' && checkpointsList.length > 0
+                          ? `Nenhum checkpoint encontrado para "${busca.trim()}".`
+                          : isAllEvents
+                            ? 'Nenhum checkpoint em nenhum evento.'
+                            : 'Nenhum checkpoint neste evento. Os checkpoints chegam do super admin e você os coloca no evento.'}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
+
+            {checkpointsVisiveis.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+                <p className="text-sm text-gray-400" role="status">
+                  Mostrando <strong className="text-white">{(paginaAtual - 1) * porPagina + 1}</strong>
+                  {' a '}<strong className="text-white">{Math.min(paginaAtual * porPagina, checkpointsVisiveis.length)}</strong>
+                  {' de '}<strong className="text-white">{checkpointsVisiveis.length}</strong>
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="ac-por-pagina" className="text-sm text-gray-400">Por página</label>
+                  <select
+                    id="ac-por-pagina"
+                    value={porPagina}
+                    onChange={(e) => setPorPagina(Number(e.target.value))}
+                    className="rounded-lg border border-gray-600 bg-gray-900 px-2 py-1.5 font-body text-sm text-white cursor-pointer"
+                  >
+                    {TAMANHOS_DE_PAGINA.map((n) => <option key={n} value={n} style={{ backgroundColor: '#1a1a2e', color: '#fff' }}>{n}</option>)}
+                  </select>
+                  <Button variant="ghost" className="border border-border" disabled={paginaAtual <= 1} onClick={() => setPagina(paginaAtual - 1)} aria-label="Página anterior">
+                    <ChevronLeft size={16} />
+                  </Button>
+                  <span className="text-sm text-gray-300">Página {paginaAtual} de {totalPaginas}</span>
+                  <Button variant="ghost" className="border border-border" disabled={paginaAtual >= totalPaginas} onClick={() => setPagina(paginaAtual + 1)} aria-label="Próxima página">
+                    <ChevronRight size={16} />
+                  </Button>
+                </div>
+              </div>
+            )}
           </Card>
         </main>
       </div>
