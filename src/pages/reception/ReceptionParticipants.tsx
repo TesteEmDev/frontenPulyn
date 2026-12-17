@@ -2,6 +2,8 @@ import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { QrCode, Edit, RotateCw, Unlink, Radio } from 'lucide-react';
 import { usePulynStore } from '../../store/mockData';
 import { useNFCReader } from '../../hooks/useNFCReader';
+import { useDeviceNFC } from '../../hooks/useDeviceNFC';
+import DeviceNfcButton from '../../components/ui/DeviceNfcButton';
 import { ehLeituraDoBalcao } from '../../utils/recepcao';
 import { api } from '../../services/api';
 import { useAutoRefresh } from '../../hooks/useAutoRefresh';
@@ -91,6 +93,15 @@ export default function ReceptionParticipants() {
   useEffect(() => {
     setNFCConnected(isConnected);
   }, [isConnected]);
+
+  // Leitura pelo NFC do próprio celular/tablet (Chrome no Android), só enquanto o diálogo de trocar a pulseira está aberto.
+  // O código sai no formato do leitor do balcão: só hexadecimal, sem os dois pontos.
+  const deviceNfc = useDeviceNFC(
+    (code) => setBraceletInput(code.trim().toUpperCase().replace(/[^0-9A-F]/g, '')),
+    modalOpen && modalAction === 'change',
+    'pulyn.reception.participants.deviceNfc',
+  );
+  const leitorPronto = nfcConnected || deviceNfc.isScanning;
 
   // Carregar eventos ao iniciar
   useEffect(() => {
@@ -778,10 +789,10 @@ export default function ReceptionParticipants() {
               {/* Status de conexão Arduino */}
               <div className="flex items-center justify-between bg-surface rounded-lg p-3">
                 <div className="flex items-center gap-2">
-                  {nfcConnected ? (
+                  {leitorPronto ? (
                     <>
                       <StatusDot status="online" size="sm" />
-                      <span className="text-sm text-success font-body">Arduino Conectado</span>
+                      <span className="text-sm text-success font-body">{deviceNfc.isScanning ? 'NFC deste aparelho ativo' : 'Arduino Conectado'}</span>
                     </>
                   ) : (
                     <>
@@ -790,25 +801,26 @@ export default function ReceptionParticipants() {
                     </>
                   )}
                 </div>
+                <DeviceNfcButton status={deviceNfc.status} error={deviceNfc.error} onStart={deviceNfc.start} onStop={deviceNfc.stop} />
               </div>
 
               <p className="text-sm text-gray-400">
-                {nfcConnected 
-                  ? '📱 Aproxime a nova pulseira do Arduino para detecção automática:'
+                {leitorPronto
+                  ? (deviceNfc.isScanning ? '📱 Encoste a nova pulseira atrás deste aparelho (ou no leitor do balcão):' : '📱 Aproxime a nova pulseira do Arduino para detecção automática:')
                   : 'Digite o código da nova pulseira:'}
               </p>
               
               <Input
                 label="Código da pulseira"
-                placeholder={nfcConnected ? "Aproxime a pulseira..." : "Ex: XX:XX:XX:XX"}
+                placeholder={leitorPronto ? "Aproxime a pulseira..." : "Ex: XX:XX:XX:XX"}
                 value={braceletInput}
                 onChange={(e) => setBraceletInput(e.target.value.toUpperCase())}
               />
 
-              {!nfcConnected && (
+              {!leitorPronto && (
                 <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-3">
                   <p className="text-xs text-yellow-200 font-body">
-                    ⚠️ Arduino não conectado. Verifique se o checkpoint está ligado.
+                    ⚠️ Arduino não conectado. Verifique se o checkpoint está ligado, ou use o botão para ler pelo NFC do celular.
                   </p>
                 </div>
               )}
