@@ -43,6 +43,8 @@ export default function AdminCheckpoints() {
   const [checkpointsList, setCheckpointsList] = useState<any[]>([]);
   // Finalidade dos checkpoints mostrados: jogo, recepção ou todos
   const [filtroFinalidade, setFiltroFinalidade] = useState<'todos' | 'game' | 'reception' | 'score'>('todos');
+  // Só os que estão com sinal agora
+  const [somenteOnline, setSomenteOnline] = useState(false);
   const finalidadeDe = (cp: any): 'game' | 'reception' | 'score' => {
     const valor = String(cp?.proposito || 'game').toLowerCase();
     return valor === 'reception' || valor === 'score' ? valor : 'game';
@@ -58,14 +60,16 @@ export default function AdminCheckpoints() {
       || [cp.name, numeroDoCheckpoint(cp), cp.evento_name, cp.zone].some((campo) => String(campo ?? '').toLowerCase().includes(texto))
     );
   })();
-  const checkpointsVisiveis = daBusca.filter((cp) => filtroFinalidade === 'todos' || finalidadeDe(cp) === filtroFinalidade);
+  const daFinalidade = daBusca.filter((cp) => filtroFinalidade === 'todos' || finalidadeDe(cp) === filtroFinalidade);
+  const totalOnline = daFinalidade.filter((cp) => cp.status === 'online').length;
+  const checkpointsVisiveis = somenteOnline ? daFinalidade.filter((cp) => cp.status === 'online') : daFinalidade;
   // Paginação: 15 linhas por vez; volta à primeira página quando muda o evento, a finalidade, a busca ou o tamanho
   const [pagina, setPagina] = useState(1);
   const [porPagina, setPorPagina] = useState(15);
   const totalPaginas = Math.max(1, Math.ceil(checkpointsVisiveis.length / porPagina));
   const paginaAtual = Math.min(pagina, totalPaginas);
   const daPagina = checkpointsVisiveis.slice((paginaAtual - 1) * porPagina, paginaAtual * porPagina);
-  useEffect(() => { setPagina(1); }, [filtroFinalidade, selectedEventId, busca, porPagina]);
+  useEffect(() => { setPagina(1); }, [filtroFinalidade, somenteOnline, selectedEventId, busca, porPagina]);
   // Sobe quando um checkpoint recebido entra num evento, para a lista recarregar.
   const [recarregar, setRecarregar] = useState(0);
 
@@ -490,6 +494,16 @@ export default function AdminCheckpoints() {
                   );
                 })}
               </div>
+              <button
+                type="button"
+                onClick={() => setSomenteOnline((v) => !v)}
+                aria-pressed={somenteOnline}
+                title="Mostrar só os checkpoints com sinal agora"
+                className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors ${somenteOnline ? 'border-emerald-400/60 bg-emerald-500/15 text-white' : 'border-white/10 text-gray-400 hover:bg-white/[0.04] hover:text-white'}`}
+              >
+                <StatusDot status="online" />
+                Online agora <span className="font-semibold">{totalOnline}</span>
+              </button>
               <div className="relative">
                 <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500" aria-hidden="true" />
                 <input
@@ -635,7 +649,9 @@ export default function AdminCheckpoints() {
                   ) : (
                     <tr>
                       <td colSpan={isAllEvents ? 9 : 8} className="py-8 text-center text-gray-500">
-                        {busca.trim() !== '' && checkpointsList.length > 0
+                        {somenteOnline && daFinalidade.length > 0
+                          ? 'Nenhum checkpoint online agora. Clique em "Online agora" para ver todos.'
+                          : busca.trim() !== '' && checkpointsList.length > 0
                           ? `Nenhum checkpoint encontrado para "${busca.trim()}".`
                           : isAllEvents
                             ? 'Nenhum checkpoint em nenhum evento.'
