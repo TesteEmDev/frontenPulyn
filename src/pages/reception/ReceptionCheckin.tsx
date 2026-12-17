@@ -2,6 +2,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { usePulynStore } from '../../store/mockData';
 import { api } from '../../services/api';
 import { useNFCReader } from '../../hooks/useNFCReader';
+import { useDeviceNFC } from '../../hooks/useDeviceNFC';
+import DeviceNfcButton from '../../components/ui/DeviceNfcButton';
 import { ehLeituraDoBalcao } from '../../utils/recepcao';
 import ReceptionSidebar from '../../components/layout/ReceptionSidebar';
 import PageHeader from '../../components/layout/PageHeader';
@@ -120,6 +122,11 @@ export default function ReceptionCheckin() {
   useEffect(() => {
     setNFCConnected(isConnected);
   }, [isConnected]);
+
+  // Leitura pelo NFC do próprio celular/tablet (Chrome no Android): vale junto com o leitor do balcão.
+  // O código sai no mesmo formato do leitor (só hexadecimal, sem os dois pontos) em handleBraceletDetected.
+  const deviceNfc = useDeviceNFC(handleBraceletDetected, true, 'pulyn.reception.checkin.deviceNfc');
+  const leitorPronto = nfcConnected || deviceNfc.isScanning;
 
   useEffect(() => {
     const loadData = async () => {
@@ -367,11 +374,14 @@ export default function ReceptionCheckin() {
                 <h2 className="mt-1 font-display text-xl text-white lg:text-2xl">Cadastre a criança</h2>
                 <p className="mt-1 hidden text-sm text-gray-400 [@media(min-height:900px)]:block">A pulseira é opcional: aproxime uma para já vincular, ou cadastre sem ela e vincule depois.</p>
               </div>
+              {/* Botão do NFC do próprio celular/tablet (some quando o navegador não suporta) + aviso do leitor, juntos à direita */}
+              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+              <DeviceNfcButton status={deviceNfc.status} error={deviceNfc.error} onStart={deviceNfc.start} onStop={deviceNfc.stop} />
               {/* Leitor NFC: aviso pequeno à direita do título (situação do leitor e da pulseira lida), sem ocupar um cartão à parte */}
               <div
                 aria-live="polite"
                 title={[
-                  nfcConnected ? 'Leitor NFC conectado' : 'Leitor NFC aguardando conexão',
+                  deviceNfc.isScanning ? 'NFC deste aparelho ativo' : nfcConnected ? 'Leitor NFC conectado' : 'Leitor NFC aguardando conexão',
                   braceletCode ? `Pulseira ${braceletCode}` : 'Nenhuma pulseira lida',
                   lastReadAt ? `Última leitura: ${lastReadAt.toLocaleTimeString('pt-BR')}` : '',
                 ].filter(Boolean).join(' · ')}
@@ -389,11 +399,11 @@ export default function ReceptionCheckin() {
                   braceletStatus === 'available' ? 'online' :
                     braceletStatus === 'registered' ? 'warning' :
                       braceletStatus === 'not-found' || braceletStatus === 'error' ? 'offline' :
-                        nfcConnected ? 'online' : 'offline'
+                        leitorPronto ? 'online' : 'offline'
                 } size="sm" />
                 <div className="min-w-0 leading-tight">
                   <p className="truncate text-[11px] font-semibold text-white">
-                    {braceletCode ? `Pulseira ${braceletCode}` : nfcConnected ? 'Leitor NFC conectado' : 'Leitor NFC aguardando'}
+                    {braceletCode ? `Pulseira ${braceletCode}` : deviceNfc.isScanning ? 'NFC deste aparelho ativo' : nfcConnected ? 'Leitor NFC conectado' : 'Leitor NFC aguardando'}
                   </p>
                   <p className="truncate text-[10px] text-gray-400">
                     {braceletStatus === 'available' ? 'Disponível para vincular' :
@@ -401,7 +411,9 @@ export default function ReceptionCheckin() {
                         braceletStatus === 'not-found' ? 'Não fornecida a este cliente' :
                           braceletStatus === 'error' ? 'Conferência não concluída' :
                             braceletStatus === 'checking' ? 'Verificando pulseira...' :
-                              nfcConnected ? 'Aproxime uma pulseira' : 'Conecte o leitor'}
+                              deviceNfc.error ? deviceNfc.error :
+                                deviceNfc.isScanning ? 'Encoste a pulseira atrás do aparelho' :
+                                  nfcConnected ? 'Aproxime uma pulseira' : 'Conecte o leitor'}
                   </p>
                 </div>
                 {(braceletCode || braceletStatus !== 'idle') && (
@@ -415,6 +427,7 @@ export default function ReceptionCheckin() {
                     ✕
                   </button>
                 )}
+              </div>
               </div>
             </div>
 
