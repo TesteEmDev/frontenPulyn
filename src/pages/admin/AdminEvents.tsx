@@ -5,6 +5,7 @@ import {
   Calendar, CalendarClock, Plus, Edit, Trash2, Play, Square, User, MoreHorizontal, RotateCcw, MapPin
 } from 'lucide-react';
 import { usePulynStore } from '../../store/mockData';
+import { useAutoRefresh } from '../../hooks/useAutoRefresh';
 import { useEvento } from '../../contexts/EventoContext';
 import { api } from '../../services/api';
 import AdminSidebar from '../../components/layout/AdminSidebar';
@@ -121,6 +122,18 @@ export default function AdminEvents() {
   const [rescheduleSaving, setRescheduleSaving] = useState(false);
   // O mesmo formulário serve para reagendar (evento agendado) e reabrir (evento encerrado)
   const [rescheduleMode, setRescheduleMode] = useState<'reschedule' | 'reopen'>('reschedule');
+  // Checkpoints online por evento (quantos estão com sinal agora / quantos o evento tem)
+  const [checkpointsPorEvento, setCheckpointsPorEvento] = useState<Record<string, { online: number; total: number }>>({});
+  const carregarCheckpointsPorEvento = async () => {
+    try {
+      const linhas = await api.getCheckpointsSummary();
+      const mapa: Record<string, { online: number; total: number }> = {};
+      for (const l of linhas) mapa[String(l.eventoId)] = { online: Number(l.online) || 0, total: Number(l.total) || 0 };
+      setCheckpointsPorEvento(mapa);
+    } catch { /* a coluna fica em branco; o resto da tela segue */ }
+  };
+  useEffect(() => { carregarCheckpointsPorEvento(); }, []);
+  useAutoRefresh(carregarCheckpointsPorEvento, { topicos: ['checkpoints', 'eventos'], intervaloMs: 20_000 });
   // Checkpoints usados: evento aberto no modal e a lista dele
   const [verCheckpoints, setVerCheckpoints] = useState<any | null>(null);
   const [checkpointsUsados, setCheckpointsUsados] = useState<Awaited<ReturnType<typeof api.getCheckpointsUsadosDoEvento>> | null>(null);
@@ -366,6 +379,7 @@ export default function AdminEvents() {
                     <th className="pb-3 text-sm font-body font-semibold text-gray-400">Horário</th>
                     <th className="pb-3 text-sm font-body font-semibold text-gray-400">Duração</th>
                     <th className="pb-3 text-sm font-body font-semibold text-gray-400">Status</th>
+                    <th className="pb-3 text-sm font-body font-semibold text-gray-400">Checkpoints online</th>
                     <th className="pb-3 text-sm font-body font-semibold text-gray-400">Ações</th>
                    </tr>
                 </thead>
@@ -403,6 +417,19 @@ export default function AdminEvents() {
                           {statusLabel[status]}
                         </Badge>
                         {note && <p className="mt-1 text-xs text-gray-500">{note}</p>}
+                       </td>
+                      <td className="py-3 pr-4">
+                        {checkpointsPorEvento[String(event.eventoId)] ? (
+                          <p
+                            className="font-mono text-sm"
+                            title={`${checkpointsPorEvento[String(event.eventoId)].online} de ${checkpointsPorEvento[String(event.eventoId)].total} checkpoints com sinal nos últimos 3 minutos`}
+                          >
+                            <span className={checkpointsPorEvento[String(event.eventoId)].online > 0 ? 'text-emerald-400' : 'text-gray-500'}>
+                              {checkpointsPorEvento[String(event.eventoId)].online}
+                            </span>
+                            <span className="text-gray-500"> / {checkpointsPorEvento[String(event.eventoId)].total}</span>
+                          </p>
+                        ) : <p className="text-sm text-gray-600" title="Nenhum checkpoint neste evento">—</p>}
                        </td>
                       <td className="py-3">
                         <div className="flex items-center gap-2">
@@ -492,7 +519,7 @@ export default function AdminEvents() {
                   })}
                   {filteredEvents.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-gray-500 text-sm">
+                      <td colSpan={7} className="py-8 text-center text-gray-500 text-sm">
                         Nenhum evento encontrado
                       </td>
                     </tr>
