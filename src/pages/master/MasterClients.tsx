@@ -42,6 +42,8 @@ interface Client {
   plan: PlanoId;
   status: 'active' | 'blocked' | 'trial';
   eventsDone: number;
+  checkpointsTotal?: number;
+  checkpointsOnline?: number;
   lastAccess: string;
   email: string;
   phone: string;
@@ -317,6 +319,7 @@ export default function MasterClients() {
                         <th className="text-left py-3 px-4 font-semibold">Plano</th>
                         <th className="text-left py-3 px-4 font-semibold">Status</th>
                         <th className="text-right py-3 px-4 font-semibold">Eventos</th>
+                        <th className="text-right py-3 px-4 font-semibold">Checkpoints online</th>
                         <th className="text-left py-3 px-4 font-semibold">Último acesso</th>
                         <th className="text-right py-3 px-4 font-semibold">Ações</th>
                       </tr>
@@ -366,6 +369,15 @@ export default function MasterClients() {
                             </Badge>
                           </td>
                           <td className="py-3 px-4 text-right font-mono text-gray-300">{client.eventsDone}</td>
+                          <td className="py-3 px-4 text-right font-mono">
+                            <span
+                              className={(client.checkpointsOnline || 0) > 0 ? 'text-emerald-400' : 'text-gray-500'}
+                              title={`${client.checkpointsOnline || 0} de ${client.checkpointsTotal || 0} checkpoints com sinal nos últimos 3 minutos`}
+                            >
+                              {client.checkpointsOnline || 0}
+                            </span>
+                            <span className="text-gray-500"> / {client.checkpointsTotal || 0}</span>
+                          </td>
                           <td className="py-3 px-4 text-gray-400 text-xs">{client.lastAccess}</td>
                           <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center gap-1">
@@ -409,7 +421,7 @@ export default function MasterClients() {
                       ))}
                       {filteredClients.length === 0 && (
                         <tr>
-                          <td colSpan={7} className="py-8 text-center text-gray-500">
+                          <td colSpan={8} className="py-8 text-center text-gray-500">
                             Nenhum cliente encontrado
                           </td>
                         </tr>
