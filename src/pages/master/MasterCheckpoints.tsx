@@ -41,10 +41,11 @@ import { confirmar } from '../../components/ui/dialogo';
 
 type Situacao = CheckpointMaster['statusTransferencia'];
 // 'devolvido': em estoque e com o aviso de devolução/recusa de um buffet
-type Filtro = 'todos' | Situacao | 'devolvido';
+type Filtro = 'todos' | 'online' | Situacao | 'devolvido';
 
 const FILTROS: { valor: Filtro; rotulo: string }[] = [
   { valor: 'todos', rotulo: 'Todos' },
+  { valor: 'online', rotulo: 'Online agora' },
   { valor: 'estoque', rotulo: 'Em estoque' },
   { valor: 'aceito', rotulo: 'Com buffets' },
   { valor: 'devolvido', rotulo: 'Devolvidos' },
@@ -202,6 +203,7 @@ export default function MasterCheckpoints() {
   }, [doBuffet, busca]);
 
   const contagem = useMemo(() => ({
+    online: daBusca.filter(estaOnline).length,
     estoque: daBusca.filter((c) => c.statusTransferencia === 'estoque').length,
     aceito: daBusca.filter((c) => c.statusTransferencia === 'aceito').length,
     devolvido: daBusca.filter(foiDevolvido).length,
@@ -211,6 +213,7 @@ export default function MasterCheckpoints() {
     () => {
       if (filtro === 'todos') return daBusca;
       if (filtro === 'devolvido') return daBusca.filter(foiDevolvido);
+      if (filtro === 'online') return daBusca.filter(estaOnline);
       return daBusca.filter((c) => c.statusTransferencia === filtro);
     },
     [daBusca, filtro]
