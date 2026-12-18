@@ -8,6 +8,8 @@ import { api } from '../../services/api';
 import { CheckpointProtectionIndicator } from '../../components/display/CheckpointProtectionIndicator';
 import type { ZoneState, CheckpointState } from '../../hooks/useZoneConquestGame';
 import { useRecarregarComVersaoNova } from '../../hooks/useRecarregarComVersaoNova';
+import { useMapaVisual } from '../../components/display/useMapaVisual';
+import ControlesDoMapa from '../../components/display/ControlesDoMapa';
 
 interface Zone {
   id: string;
@@ -111,6 +113,8 @@ export default function DisplayMap({
   const activeGame = usePulynStore((state: any) => state.activeGame);
   const [zones, setZones] = useState<Zone[]>(DEFAULT_ZONES);
   const [localFloorPlan, setLocalFloorPlan] = useState<string | null>(floorPlan || null);
+  // Maquete 3D do buffet (quando enviada) ou a planta 2D. Na 3D as zonas (retângulos da planta) não se aplicam: só os checkpoints.
+  const mapa = useMapaVisual(localFloorPlan);
 
   // Usar gameType da prop se disponível
   const isTreasureMode = gameType === 'treasure_hunt';
@@ -351,7 +355,9 @@ export default function DisplayMap({
         : undefined;
 
       if (lastCheckpoint) {
-        const basePosition = getCheckpointDisplayPosition(lastCheckpoint, checkpoints, zones);
+        const basePosition = mapa.modo3d
+          ? mapa.posicao(lastCheckpoint, Math.max(0, checkpoints.indexOf(lastCheckpoint)), checkpoints.length)
+          : getCheckpointDisplayPosition(lastCheckpoint, checkpoints, zones);
         const slot = checkpointChildren[lastCheckpoint.id] || 0;
         checkpointChildren[lastCheckpoint.id] = slot + 1;
         
@@ -380,7 +386,8 @@ export default function DisplayMap({
       });
     }
 
-    for (const zone of zones) {
+    // Na maquete 3D quem ainda não leu nenhum checkpoint não tem lugar no mapa (a posição por zona é da planta 2D)
+    for (const zone of mapa.modo3d ? [] : zones) {
       const kids = zoneChildren[zone.name] || [];
       const cols = Math.min(kids.length, 4);
       kids.forEach((kid, index) => {
@@ -399,7 +406,7 @@ export default function DisplayMap({
     }
 
     return positions;
-  }, [children, childLastZone, checkpoints, zones]);
+  }, [children, childLastZone, checkpoints, zones, mapa]);
 
   // Zonas podem se sobrepor (uma dentro da outra) e cada uma vale por si: as maiores são desenhadas primeiro,
   // para a borda e o nome das menores ficarem visíveis por cima.
@@ -409,6 +416,11 @@ export default function DisplayMap({
     checkpoint,
     ...getCheckpointDisplayPosition(checkpoint, checkpoints, zones),
   })), [checkpoints, zones]);
+
+  // Onde cada checkpoint é desenhado. As zonas e a cor delas continuam usando a posição da planta 2D (checkpointPositions).
+  const posicoesVisuais = useMemo(() => (mapa.modo3d
+    ? checkpoints.map((checkpoint, indice) => ({ checkpoint, ...mapa.posicao(checkpoint, indice, checkpoints.length) }))
+    : checkpointPositions), [mapa, checkpoints, checkpointPositions]);
 
   // Determinar cor da zona baseado em TODOS os checkpoints dentro dela
   // REGRA: Zona é dominada APENAS se TODOS os checkpoints forem dominados pela MESMA equipe
@@ -526,22 +538,23 @@ export default function DisplayMap({
         : 'relative z-10 mx-8 my-6 flex-1 overflow-hidden rounded-2xl border border-dark-border/40 bg-dark-card/30'}>
         
         {/* Planta baixa como background */}
-        {localFloorPlan && (
+        {mapa.imagem && (
           <img 
-            src={localFloorPlan} 
-            alt="Planta do espaço" 
-            className="absolute inset-0 h-full w-full object-contain opacity-40 z-0 pointer-events-none"
+            src={mapa.imagem} 
+            alt={mapa.modo3d ? 'Maquete 3D do espaço' : 'Planta do espaço'} 
+            className={`absolute inset-0 h-full w-full object-contain ${mapa.classeImagem} z-0 pointer-events-none`}
           />
         )}
         {/* SVG com viewBox em pixels, mantendo proporções sem esticar */}
         <svg
           className="absolute inset-0 w-full h-full z-10"
-          viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
+          viewBox={`0 0 ${MAP_WIDTH} ${mapa.altura}`}
           preserveAspectRatio="xMidYMid meet"
+          style={mapa.estiloSvg}
         >
             <>
               {/* Zonas em coordenadas de pixels (como AdminMap) - só mostrar em modo zona */}
-              {activeGame?.type !== 'treasure_hunt' && zonasPorTamanho.map((zone) => {
+              {activeGame?.type !== 'treasure_hunt' && !mapa.modo3d && zonasPorTamanho.map((zone) => {
                 const zoneData = zoneColorByOwnership.get(normalizeZoneName(zone.name));
                 const zoneOwnerColor = zoneData?.color || '#94A3B8';
                 const zoneTeamName = zoneData?.teamName || '';
@@ -614,7 +627,7 @@ export default function DisplayMap({
 
                {/* Indicadores de Proteção do Zone Conquest INDIVIDUAL */}
           {zoneConquestCheckpoints && zoneConquestCheckpoints.map((cp) => {
-            const position = checkpointPositions.find(p => p.checkpoint.id === cp.id);
+            const position = posicoesVisuais.find(p => p.checkpoint.id === cp.id);
             if (!position || !cp.isProtected) return null;
             return (
               <CheckpointProtectionIndicator
@@ -631,7 +644,7 @@ export default function DisplayMap({
 
           {/* Checkpoints em coordenadas de pixels (como AdminMap) */}
           {/* Só os checkpoints ligados aparecem no mapa (o status vem do último heartbeat da placa) */}
-          {checkpointPositions.filter(({ checkpoint }) => checkpoint.status === 'online').map(({ checkpoint, x, y }) => {
+          {posicoesVisuais.filter(({ checkpoint }) => checkpoint.status === 'online').map(({ checkpoint, x, y }) => {
             const owner = checkpointOwnerById.get(String(checkpoint.id));
             const isOnline = checkpoint.status === 'online';
             const color = owner?.color || (isOnline ? '#22C55E' : '#EF4444');
@@ -652,9 +665,11 @@ export default function DisplayMap({
                 <text y={-22} textAnchor="middle" fill="#FFFFFF" fontSize={10} fontWeight={600}>
                   {numeroDoCheckpoint(checkpoint)}
                 </text>
-                <text y={28} textAnchor="middle" fill="#D1D5DB" fontSize={6}>
-                  {nomeNoMapa(checkpoint.name)}
-                </text>
+                {mapa.mostrarNomes && (
+                  <text y={28} textAnchor="middle" fill="#D1D5DB" fontSize={6}>
+                    {nomeNoMapa(checkpoint.name)}
+                  </text>
+                )}
               </g>
             );
           })}
@@ -680,6 +695,7 @@ export default function DisplayMap({
               ))}
             </>
         </svg>
+        <ControlesDoMapa mapa={mapa} />
       </div>
 
       <div className={`relative z-10 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 ${embedded ? (fill ? 'pt-2' : 'pt-4') : 'px-6 pb-5'}`}>
