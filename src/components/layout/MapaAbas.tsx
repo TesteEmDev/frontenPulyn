@@ -1,12 +1,13 @@
 import { Link, useLocation } from 'react-router-dom';
-import { Map, Radio, Flame } from 'lucide-react';
+import { Map, Radio, Flame, Box } from 'lucide-react';
 
 // Tudo o que mexe no mapa do admin fica atrás de um item só do menu ("Mapa").
 // Este seletor troca entre as telas dessa área.
-export const ROTAS_DO_MAPA = ['/admin/map', '/admin/uhf', '/admin/mapa-calor'];
+export const ROTAS_DO_MAPA = ['/admin/map', '/admin/mapa-3d', '/admin/uhf', '/admin/mapa-calor'];
 
 const ABAS = [
   { path: '/admin/map', label: 'Zonas e checkpoints', icon: <Map size={16} /> },
+  { path: '/admin/mapa-3d', label: 'Maquete 3D', icon: <Box size={16} /> },
   { path: '/admin/uhf', label: 'Antenas UHF', icon: <Radio size={16} /> },
   { path: '/admin/mapa-calor', label: 'Mapa de calor', icon: <Flame size={16} /> },
 ];

@@ -46,6 +46,7 @@ import AdminCheckpointConfig from './pages/admin/AdminCheckpointConfig';
 import AdminMap from './pages/admin/AdminMap';
 import AdminUhf from './pages/admin/AdminUhf';
 import AdminMapaCalor from './pages/admin/AdminMapaCalor';
+import AdminMapa3d from './pages/admin/AdminMapa3d';
 import AdminUsers from './pages/admin/AdminUsers';
 import AdminTeams from './pages/admin/AdminTeams';
 import AdminReports from './pages/admin/AdminReports';
@@ -290,6 +291,7 @@ function App() {
           <Route path="/admin/checkpoints" element={<ProtectedRoute allowedRoles={['admin']}><AdminCheckpoints /></ProtectedRoute>} />
           <Route path="/admin/checkpoints/:id" element={<ProtectedRoute allowedRoles={['admin']}><AdminCheckpointConfig /></ProtectedRoute>} />
           <Route path="/admin/map" element={<ProtectedRoute allowedRoles={['admin']}><AdminMap /></ProtectedRoute>} />
+          <Route path="/admin/mapa-3d" element={<ProtectedRoute allowedRoles={['admin']}><AdminMapa3d /></ProtectedRoute>} />
           <Route path="/admin/uhf" element={<ProtectedRoute allowedRoles={['admin']}><AdminUhf /></ProtectedRoute>} />
           <Route path="/admin/mapa-calor" element={<ProtectedRoute allowedRoles={['admin']}><AdminMapaCalor /></ProtectedRoute>} />
           <Route path="/admin/users" element={<ProtectedRoute allowedRoles={['admin']}><AdminUsers /></ProtectedRoute>} />
