@@ -3,7 +3,9 @@
 import type { BombaLocal, BombaTime } from '../../services/api';
 import { usePulynStore } from '../../store/mockData';
 import { formatarTempo, useBombaEstado } from '../../hooks/useBombaEstado';
-import { MAP_HEIGHT, MAP_WIDTH, posicaoNoMapa } from './posicaoNoMapa';
+import { MAP_WIDTH } from './posicaoNoMapa';
+import { useMapaVisual } from './useMapaVisual';
+import ControlesDoMapa from './ControlesDoMapa';
 import { nomeNoMapa } from '../../utils/checkpoints';
 
 const MOTIVOS: Record<string, string> = {
@@ -16,6 +18,7 @@ const MOTIVOS: Record<string, string> = {
 };
 
 export default function BombaMapa({ eventoId, floorPlan }: { eventoId: string; floorPlan?: string | null }) {
+  const mapa = useMapaVisual(floorPlan);
   const { estado, erro, restante } = useBombaEstado(eventoId);
   const checkpoints = usePulynStore((s) => s.checkpoints);
 
@@ -58,13 +61,13 @@ export default function BombaMapa({ eventoId, floorPlan }: { eventoId: string; f
 
   return (
     <div className="relative h-full overflow-hidden rounded-2xl border border-primary-400/20 bg-dark-card/40" aria-live="polite">
-      {floorPlan && (
-        <img src={floorPlan} alt="Planta do espaço" className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain opacity-40" />
+      {mapa.imagem && (
+        <img src={mapa.imagem} alt={mapa.modo3d ? 'Maquete 3D do espaço' : 'Planta do espaço'} className={`pointer-events-none absolute inset-0 z-0 h-full w-full object-contain ${mapa.classeImagem}`} />
       )}
 
-      <svg className="absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`} preserveAspectRatio="xMidYMid meet">
+      <svg className="absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${MAP_WIDTH} ${mapa.altura}`} preserveAspectRatio="xMidYMid meet" style={mapa.estiloSvg}>
         {checkpoints.map((checkpoint, indice) => {
-          const { x, y } = posicaoNoMapa(checkpoint, indice, checkpoints.length);
+          const { x, y } = mapa.posicao(checkpoint, indice, checkpoints.length);
           const local = localDe(checkpoint.id);
           const explodindo = localPlantado !== null && localPlantado !== undefined && String(localPlantado) === String(checkpoint.id);
 
@@ -91,13 +94,16 @@ export default function BombaMapa({ eventoId, floorPlan }: { eventoId: string; f
               <text y={1} textAnchor="middle" dominantBaseline="middle" fill="#FFFFFF" fontSize={15} fontWeight={800}>
                 {local.letra}
               </text>
-              <text y={23} textAnchor="middle" fill="#E5E7EB" fontSize={6.5} fontWeight={600}>
-                {nomeNoMapa(local.nome)}
-              </text>
+              {mapa.mostrarNomes && (
+                <text y={23} textAnchor="middle" fill="#E5E7EB" fontSize={6.5} fontWeight={600}>
+                  {nomeNoMapa(local.nome)}
+                </text>
+              )}
             </g>
           );
         })}
       </svg>
+      <ControlesDoMapa mapa={mapa} />
 
       <div className="absolute left-3 top-3 z-20 w-[clamp(17rem,27vw,30rem)] rounded-2xl border border-white/10 bg-slate-950/85 p-3 shadow-2xl backdrop-blur-md">
         <div className="mb-2 flex items-center justify-between gap-2">

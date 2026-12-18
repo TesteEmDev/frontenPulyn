@@ -1490,6 +1490,32 @@ export const api = {
     return response;
   },
 
+  // Maquete 3D do buffet (imagem única por empresa; a posição de cada checkpoint sobre ela vai em mapa3dX/mapa3dY, em %).
+  async getMapa3d() {
+    const res = await fetch(`${API_URL}/company-map/map-3d`, { headers: getAuthHeaders() });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Erro ao carregar a maquete 3D (${res.status})`);
+    return (data.mapa3d || null) as { dataUrl: string; name: string | null; type: string | null } | null;
+  },
+
+  async saveMapa3d(data: { dataUrl: string; nome: string; type: string }) {
+    const res = await fetch(`${API_URL}/company-map/map-3d`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(data),
+    });
+    const response = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(response.error || `Erro ao salvar a maquete 3D (${res.status})`);
+    return response;
+  },
+
+  async deleteMapa3d() {
+    const res = await fetch(`${API_URL}/company-map/map-3d`, { method: 'DELETE', headers: getAuthHeaders() });
+    const response = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(response.error || `Erro ao remover a maquete 3D (${res.status})`);
+    return response;
+  },
+
   async createEvento(data: any) {
     const res = await fetch(`${API_URL}/eventos`, {
       method: 'POST',
