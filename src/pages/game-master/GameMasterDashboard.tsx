@@ -1,6 +1,6 @@
 import toast from 'react-hot-toast';
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { Play, Pause, Square, RotateCcw, Gamepad2, Trophy, MapPin, MessageSquare, Users, Clock, Shield } from 'lucide-react';
+import { Play, Pause, Square, RotateCcw, Gamepad2, Trophy, MapPin, MessageSquare, Users, Clock, Shield, ExternalLink } from 'lucide-react';
 import { usePulynStore } from '../../store/mockData';
 import { useGameWebSocket, GameEvent } from '../../hooks/useGameWebSocket';
 import Sidebar from '../../components/layout/Sidebar';
@@ -811,6 +811,11 @@ export default function GameMasterDashboard() {
                 <Badge variant={gameRunning ? 'success' : 'warning'}>
                   {gameRunning ? 'Jogo em Andamento' : 'Jogo Pausado'}
                 </Badge>
+                {/* Nova aba já logada como telão deste buffet (o login do recreacionista continua nesta aba) */}
+                <Button variant="ghost" className="border border-border" onClick={() => window.open('/telao', '_blank')} title="Abre o telão numa nova aba, sem pedir login">
+                  <ExternalLink size={16} className="mr-1.5" />
+                  Abrir telão
+                </Button>
               </div>
             }
           />
