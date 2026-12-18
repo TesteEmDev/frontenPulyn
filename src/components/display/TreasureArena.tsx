@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Compass, Gem, TimerReset, Trophy } from 'lucide-react';
 import type { Checkpoint, Team } from '../../store/mockData';
 import { numeroDoCheckpoint, nomeNoMapa } from '../../utils/checkpoints';
+import { useMapaVisual } from './useMapaVisual';
+import ControlesDoMapa from './ControlesDoMapa';
 
 // Estilos CSS para animação de onda
 const treasureWaveStyles = `
@@ -101,10 +103,10 @@ interface TreasureArenaProps {
 }
 
 const MAP_WIDTH = 450;
-const MAP_HEIGHT = 320;
 
 export function TreasureArena({ status, checkpoints, teams, lastEvent, floorPlan }: TreasureArenaProps) {
   const [now, setNow] = useState(() => Date.now());
+  const mapa = useMapaVisual(floorPlan);
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
@@ -162,11 +164,11 @@ export function TreasureArena({ status, checkpoints, teams, lastEvent, floorPlan
       <div className="relative flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
         <div className="relative min-h-[260px] min-w-0 flex-1 overflow-hidden rounded-2xl border border-amber-200/20 bg-[#17131d] p-3 lg:min-h-0">
           {/* Planta baixa como background se disponível, senão grid pattern */}
-          {floorPlan ? (
+          {mapa.imagem ? (
             <img 
-              src={floorPlan}
-              alt="Planta do espaço"
-              className="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-40"
+              src={mapa.imagem}
+              alt={mapa.modo3d ? 'Maquete 3D do espaço' : 'Planta do espaço'}
+              className={`pointer-events-none absolute inset-0 h-full w-full object-contain ${mapa.classeImagem}`}
             />
           ) : (
             <div className="pointer-events-none absolute inset-0 opacity-30" style={{ backgroundImage: 'linear-gradient(#8b642844 1px, transparent 1px), linear-gradient(90deg, #8b642844 1px, transparent 1px)', backgroundSize: '42px 42px' }} />
@@ -174,15 +176,13 @@ export function TreasureArena({ status, checkpoints, teams, lastEvent, floorPlan
           {/* SVG com viewBox em pixels, mantendo proporções sem esticar - igual ao DisplayMap */}
           <svg
             className="absolute inset-0 w-full h-full z-10"
-            viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
+            viewBox={`0 0 ${MAP_WIDTH} ${mapa.altura}`}
             preserveAspectRatio="xMidYMid meet"
+            style={mapa.estiloSvg}
           >
             {/* Checkpoints em coordenadas de pixels */}
             {checkpoints.filter((checkpoint) => emJogo.has(String(checkpoint.id)) && checkpoint.status === 'online').map((checkpoint) => {
-              const storedX = Number(checkpoint.mapaX ?? checkpoint.mapX);
-              const storedY = Number(checkpoint.mapaY ?? checkpoint.mapY);
-              const x = Number.isFinite(storedX) && Number.isFinite(storedY) ? storedX : (MAP_WIDTH / 2);
-              const y = Number.isFinite(storedX) && Number.isFinite(storedY) ? storedY : (MAP_HEIGHT / 2);
+              const { x, y } = mapa.posicao(checkpoint, Math.max(0, checkpoints.indexOf(checkpoint)), checkpoints.length);
               
               const ownerId = ownershipByCheckpoint.get(String(checkpoint.id));
               const owner = ownerId ? teamById.get(String(ownerId).toLowerCase()) : undefined;
@@ -197,9 +197,11 @@ export function TreasureArena({ status, checkpoints, teams, lastEvent, floorPlan
                   <text y={-16} textAnchor="middle" fill="#FFFFFF" fontSize={10} fontWeight={600}>
                     {numeroDoCheckpoint(checkpoint)}
                   </text>
-                  <text y={17} textAnchor="middle" fill="#D1D5DB" fontSize={5.5}>
-                    {isTarget ? 'TESOURO' : nomeNoMapa(checkpoint.name)}
-                  </text>
+                  {(isTarget || mapa.mostrarNomes) && (
+                    <text y={17} textAnchor="middle" fill="#D1D5DB" fontSize={5.5}>
+                      {isTarget ? 'TESOURO' : nomeNoMapa(checkpoint.name)}
+                    </text>
+                  )}
                   {isTarget && (
                     <>
                       {/* Onda animada pulsante */}
@@ -210,6 +212,7 @@ export function TreasureArena({ status, checkpoints, teams, lastEvent, floorPlan
               );
             })}
           </svg>
+          <ControlesDoMapa mapa={mapa} />
         </div>
 
         <div className="flex min-h-0 w-full shrink-0 flex-col gap-4 lg:w-[clamp(16rem,24vw,24rem)]">
