@@ -6,7 +6,9 @@ import { Radio } from 'lucide-react';
 import { api } from '../../services/api';
 import { usePulynStore } from '../../store/mockData';
 import { numeroDoCheckpoint, nomeNoMapa } from '../../utils/checkpoints';
-import { MAP_HEIGHT, MAP_WIDTH, posicaoNoMapa } from './posicaoNoMapa';
+import { MAP_WIDTH } from './posicaoNoMapa';
+import { useMapaVisual } from './useMapaVisual';
+import ControlesDoMapa from './ControlesDoMapa';
 
 export interface LeituraPreJogo {
   checkpointId: string;
@@ -24,6 +26,7 @@ export default function PreJogoMapa({ leitura }: { leitura: LeituraPreJogo | nul
   const todosCheckpoints = usePulynStore((state) => state.checkpoints);
   const children = usePulynStore((state) => state.children);
   const [floorPlan, setFloorPlan] = useState<string | null>(null);
+  const mapa = useMapaVisual(floorPlan);
   const [avisoVisivel, setAvisoVisivel] = useState(false);
 
   useEffect(() => {
@@ -61,13 +64,13 @@ export default function PreJogoMapa({ leitura }: { leitura: LeituraPreJogo | nul
 
   return (
     <div className="relative h-full overflow-hidden rounded-2xl border border-primary-400/20 bg-dark-card/40">
-      {floorPlan && (
-        <img src={floorPlan} alt="Planta do espaço" className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain opacity-40" />
+      {mapa.imagem && (
+        <img src={mapa.imagem} alt={mapa.modo3d ? 'Maquete 3D do espaço' : 'Planta do espaço'} className={`pointer-events-none absolute inset-0 z-0 h-full w-full object-contain ${mapa.classeImagem}`} />
       )}
 
-      <svg className="absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`} preserveAspectRatio="xMidYMid meet">
+      <svg className="absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${MAP_WIDTH} ${mapa.altura}`} preserveAspectRatio="xMidYMid meet" style={mapa.estiloSvg}>
         {ligados.map(({ checkpoint, indice }) => {
-          const { x, y } = posicaoNoMapa(checkpoint, indice, todosCheckpoints.length);
+          const { x, y } = mapa.posicao(checkpoint, indice, todosCheckpoints.length);
           const lido = avisoVisivel && checkpointLido?.id === checkpoint.id;
           const cor = lido ? '#FACC15' : '#22C55E';
           return (
@@ -82,11 +85,12 @@ export default function PreJogoMapa({ leitura }: { leitura: LeituraPreJogo | nul
               <text y={1} textAnchor="middle" dominantBaseline="middle" fill="#FFFFFF" fontSize={10} fontWeight={800}>
                 {numeroDoCheckpoint(checkpoint)}
               </text>
-              <text y={22} textAnchor="middle" fill="#E5E7EB" fontSize={6} fontWeight={600}>{nomeNoMapa(checkpoint.name)}</text>
+              {mapa.mostrarNomes && <text y={22} textAnchor="middle" fill="#E5E7EB" fontSize={6} fontWeight={600}>{nomeNoMapa(checkpoint.name)}</text>}
             </g>
           );
         })}
       </svg>
+      <ControlesDoMapa mapa={mapa} />
 
       {ligados.length === 0 && (
         <p className="absolute inset-0 z-10 flex items-center justify-center text-center text-gray-400">

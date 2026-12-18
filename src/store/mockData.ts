@@ -51,6 +51,9 @@ export interface Checkpoint {
   mapaY?: number | null;
   mapX?: number | null;
   mapY?: number | null;
+  // Posição sobre a maquete 3D do buffet, em % da imagem (0 a 100)
+  mapa3dX?: number | null;
+  mapa3dY?: number | null;
   territorioDonoTimeId?: string | null;
   territory_owner_color?: string | null;
   territorioTravadoAte?: string | null;

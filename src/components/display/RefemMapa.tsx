@@ -4,7 +4,9 @@ import type { BombaTime } from '../../services/api';
 import { usePulynStore } from '../../store/mockData';
 import { formatarTempo } from '../../hooks/useBombaEstado';
 import { useRefemEstado } from '../../hooks/useRefemEstado';
-import { MAP_HEIGHT, MAP_WIDTH, posicaoNoMapa } from './posicaoNoMapa';
+import { MAP_WIDTH } from './posicaoNoMapa';
+import { useMapaVisual } from './useMapaVisual';
+import ControlesDoMapa from './ControlesDoMapa';
 import { nomeNoMapa } from '../../utils/checkpoints';
 
 const MOTIVOS: Record<string, string> = {
@@ -16,6 +18,7 @@ const MOTIVOS: Record<string, string> = {
 };
 
 export default function RefemMapa({ eventoId, floorPlan }: { eventoId: string; floorPlan?: string | null }) {
+  const mapa = useMapaVisual(floorPlan);
   const { estado, erro, restante } = useRefemEstado(eventoId);
   const checkpoints = usePulynStore((s) => s.checkpoints);
 
@@ -56,7 +59,7 @@ export default function RefemMapa({ eventoId, floorPlan }: { eventoId: string; f
   const pontos = estado.sequencia.map((passo) => {
     const indice = checkpoints.findIndex((c) => String(c.id).toLowerCase() === String(passo.checkpointId).toLowerCase());
     const base = indice >= 0 ? checkpoints[indice] : {};
-    return { ...passo, ...posicaoNoMapa(base, indice >= 0 ? indice : 0, Math.max(1, checkpoints.length)) };
+    return { ...passo, ...mapa.posicao(base, indice >= 0 ? indice : 0, Math.max(1, checkpoints.length)) };
   });
   const caminho = pontos.map((p) => `${p.x},${p.y}`).join(' ');
   // Objetivo atual = o checkpoint onde o refém deve ler agora; "depois" = o seguinte da sequência.
@@ -65,11 +68,11 @@ export default function RefemMapa({ eventoId, floorPlan }: { eventoId: string; f
 
   return (
     <div className="relative h-full overflow-hidden rounded-2xl border border-primary-400/20 bg-dark-card/40" aria-live="polite">
-      {floorPlan && (
-        <img src={floorPlan} alt="Planta do espaço" className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain opacity-40" />
+      {mapa.imagem && (
+        <img src={mapa.imagem} alt={mapa.modo3d ? 'Maquete 3D do espaço' : 'Planta do espaço'} className={`pointer-events-none absolute inset-0 z-0 h-full w-full object-contain ${mapa.classeImagem}`} />
       )}
 
-      <svg className="absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`} preserveAspectRatio="xMidYMid meet">
+      <svg className="absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${MAP_WIDTH} ${mapa.altura}`} preserveAspectRatio="xMidYMid meet" style={mapa.estiloSvg}>
         <polyline points={caminho} fill="none" stroke="#64748B" strokeWidth={1.5} strokeDasharray="4 4" opacity={0.6} />
         {pontos.map((p, i) => {
           const alcancado = i < posicao;
@@ -96,11 +99,12 @@ export default function RefemMapa({ eventoId, floorPlan }: { eventoId: string; f
               )}
               <circle r={9} fill={cor} fillOpacity={atual ? 0.4 : 0.22} stroke={cor} strokeWidth={2.5} />
               <text y={1} textAnchor="middle" dominantBaseline="middle" fill="#FFFFFF" fontSize={13} fontWeight={800}>{p.ordem}</text>
-              <text y={22} textAnchor="middle" fill="#E5E7EB" fontSize={6} fontWeight={600}>{nomeNoMapa(p.nome)}</text>
+              {mapa.mostrarNomes && <text y={22} textAnchor="middle" fill="#E5E7EB" fontSize={6} fontWeight={600}>{nomeNoMapa(p.nome)}</text>}
             </g>
           );
         })}
       </svg>
+      <ControlesDoMapa mapa={mapa} />
 
       <div className="absolute left-3 top-3 z-20 w-[clamp(17rem,27vw,30rem)] rounded-2xl border border-white/10 bg-slate-950/85 p-3 shadow-2xl backdrop-blur-md">
         <div className="mb-2 flex items-center justify-between gap-2">
